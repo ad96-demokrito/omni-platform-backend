@@ -46,6 +46,8 @@ export interface ConversationFilters {
   teamId?: string;
   /** Only conversations routed to a team this user belongs to ("My teams"). */
   teamsOfUserId?: string;
+  /** Only this contact's conversations (the Contacts page opens the chat a contact already has). */
+  contactId?: string;
 }
 
 export function computeSessionWindow(
@@ -268,6 +270,10 @@ export async function listConversations(
   if (filters.teamId) {
     params.push(filters.teamId);
     conditions.push(`c.assigned_team_id = $${params.length}`);
+  }
+  if (filters.contactId) {
+    params.push(filters.contactId);
+    conditions.push(`c.contact_id = $${params.length}`);
   }
   if (filters.teamsOfUserId) {
     params.push(filters.teamsOfUserId);

@@ -57,7 +57,11 @@ function parseListFilters(req: AuthedRequest): ConversationFilters {
   const status = queryString(req.query.status);
   const assignedTo = queryString(req.query.assignedTo);
   const teamId = queryString(req.query.teamId);
+  const contactId = queryString(req.query.contactId);
 
+  if (contactId && !isUuid(contactId)) {
+    throw httpError(400, "contactId must be a contact id");
+  }
   if (status && !(CONVERSATION_STATUSES as readonly string[]).includes(status)) {
     throw httpError(400, "status must be one of: open, pending, closed");
   }
@@ -74,6 +78,7 @@ function parseListFilters(req: AuthedRequest): ConversationFilters {
     status: status as ConversationStatus | undefined,
     assignedTo: assignedTo === "me" ? req.auth!.userId : assignedTo,
     teamId: teamId === "mine" ? undefined : teamId,
+    contactId,
     teamsOfUserId: teamId === "mine" ? (callerIsUser ? req.auth!.userId : "00000000-0000-0000-0000-000000000000") : undefined,
   };
 }
