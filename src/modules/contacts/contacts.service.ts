@@ -110,7 +110,9 @@ export function normalizePhoneNumber(
   defaultCountryCode: string = "91"
 ): string {
   if (rawPhone === null || rawPhone === undefined) return "";
-  const str = String(rawPhone).trim();
+  // Facebook / Instagram Lead Ads export numbers as "p:+919391894685". The "p:" is a label, not part of the number;
+  // left in, the letter made this look like a non-phone ID and the number was stored (and later messaged) as is.
+  const str = String(rawPhone).trim().replace(/^p:\s*/i, "");
   if (!str) return "";
 
   // If it's a non-phone channel external ID (e.g. webchat session UUID, telegram username like "tg_abc123")
