@@ -157,13 +157,26 @@ function toMessage(doc: MessageDoc): Message {
   };
 }
 
+// The indexes are made once per process: re-issuing three createIndex calls on every message read/write (the webchat
+// widget reads every few seconds) is three wasted round trips each time. A failed attempt is retried on the next call.
+let messageIndexesReady: Promise<void> | null = null;
+
 async function getMessagesCollection() {
   const db = await getMongoDb();
   const collection = db.collection<MessageDoc>("messages");
-  // Cheap to call repeatedly — MongoDB no-ops if the index already exists.
-  await collection.createIndex({ conversationId: 1, sentAt: 1 });
-  await collection.createIndex({ tenantId: 1 });
-  await collection.createIndex({ providerMessageId: 1 });
+  if (!messageIndexesReady) {
+    messageIndexesReady = Promise.all([
+      collection.createIndex({ conversationId: 1, sentAt: 1 }),
+      collection.createIndex({ tenantId: 1 }),
+      collection.createIndex({ providerMessageId: 1 }),
+    ])
+      .then(() => undefined)
+      .catch((err) => {
+        messageIndexesReady = null;
+        throw err;
+      });
+  }
+  await messageIndexesReady;
   return collection;
 }
 
@@ -430,6 +443,26 @@ export async function sendOutboundMessage(params: {
     console.error("[messages] Elasticsearch indexing failed (non-fatal):", err);
   });
   return message;
+}
+
+/**
+ * A cheap "has anything changed?" marker for a conversation: how many messages it has and which one is the newest.
+ * Two indexed reads, no history. The webchat widget sends the last one it saw and only gets the history back when
+ * the marker differs.
+ */
+export async function getMessagesFingerprint(tenantId: string, conversationId: string): Promise<string> {
+  const collection = await getMessagesCollection();
+  const [count, newest] = await Promise.all([
+    collection.countDocuments({ tenantId, conversationId }),
+    collection
+      .find({ tenantId, conversationId })
+      .project<{ id?: string; sentAt?: Date | string }>({ id: 1, sentAt: 1, _id: 0 })
+      .sort({ sentAt: -1 })
+      .limit(1)
+      .toArray(),
+  ]);
+  const last = newest[0];
+  return `${count}:${last?.id ?? ""}:${last?.sentAt ? new Date(last.sentAt).getTime() : 0}`;
 }
 
 export async function listMessages(tenantId: string, conversationId: string): Promise<Message[]> {

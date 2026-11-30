@@ -645,6 +645,18 @@ export async function initVisitorSession(params: {
 }
 
 /**
+ * Whether the visitor's conversation still exists. A visitor token lives 30 days; the chat it points at can be gone
+ * sooner (an admin deleted it, the empty-visitor cleanup removed it). The widget then starts a new session.
+ */
+export async function visitorSessionExists(tenantId: string, conversationId: string): Promise<boolean> {
+  const row = await queryOne<{ id: string }>("SELECT id FROM conversations WHERE id = $1 AND tenant_id = $2", [
+    conversationId,
+    tenantId,
+  ]);
+  return Boolean(row);
+}
+
+/**
  * PUBLIC VISITOR: Send an inbound visitor message and trigger visual flow bots / AI Copilot
  */
 export async function sendVisitorMessage(params: {

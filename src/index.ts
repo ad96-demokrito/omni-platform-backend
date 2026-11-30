@@ -72,6 +72,14 @@ assertBillingConfig();
 
 const app = express();
 
+// Behind a reverse proxy (nginx, a load balancer) every request would otherwise appear to come from the proxy's own
+// address, so per-IP rate limits (login, webchat, ...) would count all visitors together. TRUST_PROXY is the number of
+// proxies in front of the app (1 for a single nginx); leave it unset when the app is reached directly.
+const trustProxyHops = Number(process.env.TRUST_PROXY);
+if (Number.isInteger(trustProxyHops) && trustProxyHops > 0) {
+  app.set("trust proxy", trustProxyHops);
+}
+
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },

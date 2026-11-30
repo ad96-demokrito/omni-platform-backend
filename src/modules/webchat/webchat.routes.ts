@@ -5,12 +5,12 @@ import { v4 as uuidv4 } from "uuid";
 import { AuthedRequest, requireAuth } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { uploadMedia } from "../../db/object-storage";
-import { rateLimitByIp } from "../../middleware/rate-limit";
+import { hitRateLimit, rateLimitByIp } from "../../middleware/rate-limit";
 import { classifyUpload, MEDIA_MAX_BYTES } from "../../utils/media-types";
 import { isSafeMediaKey, signedMediaUrl } from "../media/media.service";
 import { getVisitorHandoffState } from "../conversations/conversations.service";
 import { isAgentTyping } from "../conversations/agent-typing";
-import { listMessages } from "../messages/messages.service";
+import { getMessagesFingerprint, listMessages } from "../messages/messages.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import {
   listWebchatWidgets,
@@ -21,6 +21,7 @@ import {
   getPublicWidgetConfig,
   initVisitorSession,
   sendVisitorMessage,
+  visitorSessionExists,
   VisitorAuthPayload,
 } from "./webchat.service";
 
@@ -76,6 +77,32 @@ export function requireVisitorAuth(req: VisitorRequest, res: Response, next: Nex
   }
 }
 
+/** Visitor polls per minute per chat (the widget polls about every 3.5 s while open and slower otherwise). */
+const VISITOR_POLLS_PER_MINUTE = 60;
+
+/**
+ * After `requireVisitorAuth`: the chat the token points at must still exist, otherwise the visitor is told to start
+ * a new session (401) instead of reading or writing a conversation that is gone.
+ */
+async function requireLiveVisitorSession(req: VisitorRequest, res: Response, next: NextFunction) {
+  try {
+    const visitor = req.visitor!;
+    if (!(await visitorSessionExists(visitor.tenantId, visitor.conversationId))) {
+      return res.status(401).json({ error: "This chat session has ended. Please start a new one.", code: "SESSION_GONE" });
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Per-visitor poll limit: keyed on the conversation, so it holds even when many visitors share one IP address. */
+async function limitVisitorPolls(req: VisitorRequest, res: Response, next: NextFunction) {
+  const allowed = await hitRateLimit(`ratelimit:webchat-poll:${req.visitor!.conversationId}`, VISITOR_POLLS_PER_MINUTE, 60);
+  if (!allowed) return res.status(429).json({ error: "Too many requests. Please slow down.", code: "POLL_RATE_LIMITED" });
+  next();
+}
+
 export const webchatRouter = Router();
 
 // Enable Cross-Origin Script Execution & Embedding for Public Webchat Routes
@@ -100,6 +127,7 @@ webchatRouter.use((_req: Request, res: Response, next: NextFunction) => {
  */
 webchatRouter.get(
   "/config/:widgetKey",
+  rateLimitByIp("webchat-config", 300, 60),
   asyncHandler(async (req: Request, res: Response) => {
     const { widgetKey } = req.params;
     const origin =
@@ -118,6 +146,7 @@ webchatRouter.get(
  */
 webchatRouter.post(
   "/init",
+  rateLimitByIp("webchat-init", 60, 10 * 60),
   asyncHandler(async (req: Request, res: Response) => {
     const { widgetKey, visitorSessionId, contactName, contactEmail, metadata, parentOrigin } = req.body;
     if (!widgetKey) {
@@ -151,15 +180,23 @@ webchatRouter.post(
 webchatRouter.get(
   "/messages",
   requireVisitorAuth,
+  limitVisitorPolls,
+  requireLiveVisitorSession,
   asyncHandler(async (req: VisitorRequest, res: Response) => {
     const visitor = req.visitor!;
-    const [messages, handoff, agentTyping] = await Promise.all([
-      listMessages(visitor.tenantId, visitor.conversationId),
+    // `?known=` is the marker the widget saw last: when nothing changed only the (cheap) live state is returned.
+    const known = typeof req.query.known === "string" ? req.query.known.slice(0, 200) : "";
+    const [fingerprint, handoff, agentTyping] = await Promise.all([
+      getMessagesFingerprint(visitor.tenantId, visitor.conversationId),
       getVisitorHandoffState(visitor.tenantId, visitor.conversationId),
       isAgentTyping(visitor.tenantId, visitor.conversationId),
     ]);
+    if (known && known === fingerprint) {
+      return res.json({ unchanged: true, fingerprint, handoff, agentTyping });
+    }
+    const messages = await listMessages(visitor.tenantId, visitor.conversationId);
     // `handoff` is the visitor-safe view: who is answering (bot, waiting for an agent, or an agent's first name).
-    res.json({ messages, handoff, agentTyping });
+    res.json({ messages, fingerprint, handoff, agentTyping });
   })
 );
 
@@ -171,6 +208,7 @@ webchatRouter.post(
   "/messages",
   rateLimitByIp("webchat-messages", 120, 60),
   requireVisitorAuth,
+  requireLiveVisitorSession,
   asyncHandler(async (req: VisitorRequest, res: Response) => {
     const visitor = req.visitor!;
     const body = (req.body || {}) as Record<string, unknown>;
@@ -360,6 +398,11 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
     agentTyping: false,
     isUploading: false,
     pollTimer: null,
+    pollDelay: 0,
+    pollInFlight: false,
+    fingerprint: null,
+    messagesLoaded: false,
+    sessionPromise: null,
     typingTimeout: null,
   };
 
@@ -932,9 +975,12 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
       unreadBadge.style.display = 'none';
       setTimeout(function() { chatInput.focus(); }, 100);
       scrollToBottom();
-      startPolling();
+      openSession();
     } else {
       chatWindow.classList.remove('open');
+      // Closed: back to the slow poll (only the unread badge needs it).
+      state.pollDelay = 0;
+      schedulePoll(true);
       launcherIconSvg.innerHTML = '<path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/>';
     }
   }
@@ -1002,7 +1048,9 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
     .then(function(config) {
       state.config = config;
       applyConfig(config);
-      initSession();
+      // A returning visitor keeps their history and unread badge. A NEW visitor creates nothing on the server until
+      // they open the chat: a page view alone must not leave an empty contact and conversation behind.
+      if (state.token) resumePolling();
     })
     .catch(function(err) {
       console.warn('[OmniChat] Failed to load widget configuration:', err);
@@ -1037,9 +1085,11 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
     }
   }
 
-  // Init or Resume Session
+  // Start (or resume) the visitor session. Called when the visitor opens the chat or sends something. One request at a
+  // time: opening and sending together must not create two sessions.
   function initSession() {
-    apiFetch('/api/webchat/init', {
+    if (state.sessionPromise) return state.sessionPromise;
+    state.sessionPromise = apiFetch('/api/webchat/init', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1054,18 +1104,56 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
         state.token = res.token;
         setStorage('token', res.token);
       }
+      state.fingerprint = null;
       if (res.messages && res.messages.length > 0) {
         renderMessages(res.messages);
       }
-      checkLeadCapturePrompt();
-    }).catch(function(e) {
+      state.messagesLoaded = true;
+      resumePolling();
+      return res;
+    }).then(function(res) {
+      state.sessionPromise = null;
+      return res;
+    }, function(e) {
+      state.sessionPromise = null;
       console.warn('[OmniChat] Session init notice:', e);
     });
+    return state.sessionPromise;
+  }
+
+  // The server no longer knows this visitor's chat (it was removed): forget the saved session so the next open or
+  // send starts a fresh one instead of writing into a conversation that is gone.
+  function forgetSession() {
+    state.token = null;
+    setStorage('token', '');
+    state.fingerprint = null;
+    state.messagesLoaded = false;
+    state.messages = [];
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+  }
+
+  // What happens when the visitor opens the chat.
+  function openSession() {
+    if (state.token) {
+      state.pollDelay = 0;
+      fetchMessages();
+      return;
+    }
+    if (needsLeadCapture()) {
+      checkLeadCapturePrompt();
+      return;
+    }
+    initSession();
+  }
+
+  function needsLeadCapture() {
+    return Boolean(state.config) && (state.config.requireName || state.config.requireEmail) && !state.isLeadCaptured;
   }
 
   function checkLeadCapturePrompt() {
     if (!state.config) return;
-    if ((state.config.requireName || state.config.requireEmail) && !state.isLeadCaptured) {
+    if (needsLeadCapture() && !messagesList.querySelector('#omniLeadCard')) {
       var leadDiv = document.createElement('div');
       leadDiv.id = 'omniLeadCard';
       leadDiv.className = 'omni-lead-card';
@@ -1219,7 +1307,12 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
   // Send Message
   function handleSend() {
     var text = chatInput.value.trim();
-    if (!text || !state.token) return;
+    if (!text) return;
+    if (!state.token) {
+      // No session yet (a first visit): start one, then send.
+      initSession().then(function() { if (state.token) handleSend(); });
+      return;
+    }
 
     chatInput.value = '';
     chatInput.style.height = '24px';
@@ -1236,8 +1329,17 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: text })
     }).then(function(res) {
+      state.pollDelay = 0;
       fetchMessages();
     }).catch(function(err) {
+      if (err && err.status === 401) {
+        // The chat was removed on the server: start a new one and send the message again.
+        tempGroup.remove();
+        forgetSession();
+        chatInput.value = text;
+        initSession().then(function() { if (state.token) handleSend(); });
+        return;
+      }
       console.warn('[OmniChat] Failed to send message:', err);
     });
   }
@@ -1281,7 +1383,10 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
   }
 
   function uploadAttachment(file) {
-    if (!state.token) return;
+    if (!state.token) {
+      initSession().then(function() { if (state.token) uploadAttachment(file); });
+      return;
+    }
 
     var kind = uploadKindOf(file);
     if (!kind) {
@@ -1396,40 +1501,81 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
     }
   }
 
-  // Polling Messages
+  // Polling. One timer, and it adapts: fast while the chat window is open, slow while it is closed (only the unread
+  // badge needs it), slower still while nothing changes, and none at all while the tab is hidden. The server answers an
+  // unchanged chat with a tiny reply (no history), see GET /api/webchat/messages?known=
+  var POLL_OPEN_MS = 3500;
+  var POLL_OPEN_MAX_MS = 12000;
+  var POLL_CLOSED_MS = 30000;
+  var POLL_CLOSED_MAX_MS = 60000;
+
+  function basePollDelay() { return state.isOpen ? POLL_OPEN_MS : POLL_CLOSED_MS; }
+  function maxPollDelay() { return state.isOpen ? POLL_OPEN_MAX_MS : POLL_CLOSED_MAX_MS; }
+
+  function schedulePoll(reset) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+    if (!state.token || document.hidden) return;
+    if (reset || !state.pollDelay) state.pollDelay = basePollDelay();
+    state.pollTimer = setTimeout(function() { fetchMessages(); }, state.pollDelay);
+  }
+
   function fetchMessages() {
-    if (!state.token) return;
-    apiFetch('/api/webchat/messages')
+    if (!state.token || state.pollInFlight) return;
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+    state.pollInFlight = true;
+    var url = '/api/webchat/messages' + (state.fingerprint ? '?known=' + encodeURIComponent(state.fingerprint) : '');
+    apiFetch(url)
       .then(function(data) {
         applyHandoffState(data.handoff);
         setAgentTyping(Boolean(data.agentTyping));
-        if (data.messages) {
+        if (data.fingerprint) state.fingerprint = data.fingerprint;
+        var changed = false;
+        if (!data.unchanged && data.messages) {
+          changed = true;
           var prevCount = state.messages.length;
           renderMessages(data.messages);
-          if (!state.isOpen && data.messages.length > prevCount) {
+          if (state.messagesLoaded && !state.isOpen && data.messages.length > prevCount) {
             state.unreadCount += (data.messages.length - prevCount);
             unreadBadge.textContent = state.unreadCount;
             unreadBadge.style.display = 'flex';
           }
+          state.messagesLoaded = true;
         }
+        // Something is happening: stay quick. Nothing is: back off.
+        state.pollDelay = (changed || data.agentTyping)
+          ? basePollDelay()
+          : Math.min(Math.round((state.pollDelay || basePollDelay()) * 1.5), maxPollDelay());
       })
-      .catch(function() {});
+      .catch(function(err) {
+        if (err && (err.status === 401 || err.status === 403)) {
+          // The session is over (expired token or the chat was removed). Nothing to poll until a new one starts.
+          forgetSession();
+          return;
+        }
+        state.pollDelay = Math.min((state.pollDelay || basePollDelay()) * 2, 60000);
+      })
+      .then(function() {
+        state.pollInFlight = false;
+        schedulePoll(false);
+      });
   }
 
-  function startPolling() {
-    clearInterval(state.pollTimer);
+  function resumePolling() {
+    state.pollDelay = 0;
     fetchMessages();
-    state.pollTimer = setInterval(function() {
-      fetchMessages();
-    }, 3500);
   }
 
-  // Background slow poll for unread badge when chat window is closed
-  setInterval(function() {
-    if (!state.isOpen && state.token) {
-      fetchMessages();
+  // A hidden tab does not poll; coming back refreshes at once.
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    } else if (state.token) {
+      resumePolling();
     }
-  }, 12000);
+  });
 
   function escapeHtml(str) {
     var div = document.createElement('div');

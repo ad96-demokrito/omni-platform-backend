@@ -16,6 +16,8 @@
     "reindex:search:prod": "node dist/scripts/reindex-search.js",
     "repair:contact-phones": "ts-node-dev --transpile-only src/scripts/repair-contact-phone-prefix.ts",
     "repair:contact-phones:prod": "node dist/scripts/repair-contact-phone-prefix.js",
+    "repair:webchat-visitors": "ts-node-dev --transpile-only src/scripts/repair-empty-webchat-visitors.ts",
+    "repair:webchat-visitors:prod": "node dist/scripts/repair-empty-webchat-visitors.js",
     "invoice:samples": "ts-node-dev --transpile-only src/scripts/render-sample-invoices.ts",
     "invoice:samples:prod": "node dist/scripts/render-sample-invoices.js"
   },

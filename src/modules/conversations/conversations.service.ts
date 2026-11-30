@@ -254,7 +254,8 @@ export async function listConversations(
   tenantId: string,
   filters: ConversationFilters = {}
 ): Promise<Array<ConversationView & { lastMessageText: string; last_message_text: string }>> {
-  const conditions = ["c.tenant_id = $1"];
+  // A webchat visitor who only opened the widget has no message yet: nothing to answer, so it is not listed.
+  const conditions = ["c.tenant_id = $1", "(c.last_message_at IS NOT NULL OR ch.type IS DISTINCT FROM 'webchat')"];
   const params: unknown[] = [tenantId];
 
   if (filters.status) {
@@ -955,8 +956,10 @@ export async function getConversationSummary(tenantId: string, userId: string): 
                 )))
          )
        ) AS waiting_for_me
-     FROM conversations
-     WHERE tenant_id = $1 AND status <> 'closed'`,
+     FROM conversations c
+     WHERE c.tenant_id = $1 AND c.status <> 'closed'
+       AND (c.last_message_at IS NOT NULL
+            OR NOT EXISTS (SELECT 1 FROM channels ch WHERE ch.id = c.channel_id AND ch.type = 'webchat'))`,
     [tenantId, isUuid(userId) ? userId : null]
   );
   return {
