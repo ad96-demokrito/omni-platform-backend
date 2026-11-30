@@ -1,6 +1,7 @@
 import { strToU8, zipSync, Zippable } from "fflate";
 import { query } from "../../db/pool";
 import { httpError } from "../../utils/http-error";
+import { csvText } from "../../utils/csv";
 import { sellerDetails } from "./config";
 import { indiaMonthRange } from "./invoice-number";
 import { getDocumentPdf, invoiceDownloadName } from "./invoice-pdf.service";
@@ -47,15 +48,7 @@ const istDate = (value: Date | string): string =>
 
 const money = (value: number): string => (Math.round(value * 100) / 100).toFixed(2);
 
-/**
- * One CSV cell. Text that starts with = + - @ (or a tab/CR) would be run as a formula by Excel, and customer names are
- * typed by customers, so it is defused with a leading apostrophe. Numbers are written by us and never touched.
- */
-export function csvText(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-}
-
+/** Text cells go through `csvText` (quoted, formulas defused); numbers are written by us and never touched. */
 function toCsv(header: string[], rows: Array<Array<string | number>>): string {
   const lines = [header.map(csvText).join(",")];
   for (const row of rows) {

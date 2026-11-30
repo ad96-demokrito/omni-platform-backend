@@ -1,6 +1,8 @@
 import { Router, Response } from "express";
 import multer from "multer";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
+import { hitRateLimit } from "../../middleware/rate-limit";
+import { httpError, isUuid } from "../../utils/http-error";
 import { asyncHandler } from "../../middleware/async-handler";
 import {
   listContacts,
@@ -18,6 +20,15 @@ import {
   normalizeTags,
 } from "./contacts.service";
 import { listChannels } from "../channels/channels.service";
+import {
+  attributeKeysForExport,
+  buildColumns,
+  countContactsForExport,
+  exportMaxRows,
+  exportPerHour,
+  recordContactExport,
+  streamContactsCsv,
+} from "./contacts-export.service";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -26,6 +37,75 @@ const upload = multer({
 
 export const contactsRouter = Router();
 contactsRouter.use(requireAuth);
+
+/**
+ * GET /api/contacts/export?channelId=&tag=&search=
+ * All contacts (or the filtered list) as a CSV with the columns the importer reads, so it can be imported back
+ * unchanged. Workspace owner/admin only, by login (an API key is refused), rate limited, capped, audited.
+ */
+contactsRouter.get(
+  "/export",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const auth = req.auth!;
+    if (auth.apiKeyId) throw httpError(403, "Contacts cannot be exported with an API key.");
+
+    const channelId = typeof req.query.channelId === "string" && req.query.channelId ? req.query.channelId : undefined;
+    if (channelId && !isUuid(channelId)) throw httpError(400, "channelId must be a channel id");
+    const tag = typeof req.query.tag === "string" ? req.query.tag.trim().slice(0, 64) : undefined;
+    const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 100) : undefined;
+    const filter = { channelId, tag: tag || undefined, search: search || undefined };
+
+    const allowed = await hitRateLimit(`ratelimit:contacts-export:${auth.tenantId}:${auth.userId}`, exportPerHour(), 60 * 60);
+    if (!allowed) {
+      throw httpError(429, `You can export contacts ${exportPerHour()} times per hour. Please try again later.`, { code: "EXPORT_RATE_LIMITED" });
+    }
+
+    const total = await countContactsForExport(auth.tenantId, filter);
+    const max = exportMaxRows();
+    if (total > max) {
+      throw httpError(
+        400,
+        `This export has ${total.toLocaleString("en-US")} contacts, more than the limit of ${max.toLocaleString("en-US")}. Filter by channel or tag and export in parts.`,
+        { code: "EXPORT_TOO_LARGE", details: { count: total, max } }
+      );
+    }
+
+    const columns = buildColumns(await attributeKeysForExport(auth.tenantId, filter));
+    const day = new Date().toISOString().slice(0, 10);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="contacts-${day}.csv"`);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+
+    const write = (chunk: string): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        if (res.destroyed) return reject(new Error("The client closed the connection"));
+        if (res.write(chunk)) return resolve();
+        res.once("drain", resolve);
+        res.once("close", resolve);
+      });
+
+    let written: number;
+    try {
+      written = await streamContactsCsv(auth.tenantId, filter, columns, write);
+    } catch (err) {
+      // Headers are already sent: end the connection abruptly so a half-written file never looks complete.
+      res.destroy(err as Error);
+      throw err;
+    }
+    res.end();
+
+    await recordContactExport({
+      tenantId: auth.tenantId,
+      actor: { userId: auth.userId, email: auth.email, role: auth.role },
+      count: written,
+      filter,
+      columns: columns.header.length,
+      ipAddress: req.ip,
+    });
+  })
+);
 
 /** List contacts with optional filters */
 contactsRouter.get(

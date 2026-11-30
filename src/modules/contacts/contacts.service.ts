@@ -435,17 +435,15 @@ export async function deleteContactsBulk(
 }
 
 /** List contacts with optional filtering by channel, tag, search query */
-export async function listContacts(
-  tenantId: string,
-  options: {
-    limit?: number;
-    offset?: number;
-    channelId?: string;
-    tag?: string;
-    search?: string;
-  } = {}
-): Promise<Contact[]> {
-  const { limit = 50, offset = 0, channelId, tag, search } = options;
+export interface ContactFilter {
+  channelId?: string;
+  tag?: string;
+  search?: string;
+}
+
+/** The tenant-scoped WHERE clause shared by the contact list and the contact export. */
+export function buildContactFilter(tenantId: string, filter: ContactFilter): { where: string; params: any[] } {
+  const { channelId, tag, search } = filter;
   const conditions: string[] = ["tenant_id = $1"];
   const params: any[] = [tenantId];
 
@@ -465,10 +463,23 @@ export async function listContacts(
     conditions.push(`(LOWER(name) LIKE $${pIdx} OR LOWER(external_id) LIKE $${pIdx} OR LOWER(COALESCE(attributes->>'email', '')) LIKE $${pIdx})`);
   }
 
+  return { where: conditions.join(" AND "), params };
+}
+
+export async function listContacts(
+  tenantId: string,
+  options: ContactFilter & {
+    limit?: number;
+    offset?: number;
+  } = {}
+): Promise<Contact[]> {
+  const { limit = 50, offset = 0, channelId, tag, search } = options;
+  const { where, params } = buildContactFilter(tenantId, { channelId, tag, search });
+
   params.push(limit, offset);
   const sql = `
     SELECT * FROM contacts
-    WHERE ${conditions.join(" AND ")}
+    WHERE ${where}
     ORDER BY created_at DESC
     LIMIT $${params.length - 1} OFFSET $${params.length}
   `;

@@ -621,6 +621,59 @@
       "description": "Run folder 3 (Webhooks) first — contacts are created from inbound messages, not directly via the API.",
       "item": [
         {
+          "name": "Export Contacts (CSV)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contacts/export",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contacts",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "channelId",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "tag",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "All contacts (or the filtered list) as a CSV with the importer's columns: Name, Phone (+E.164), Email, custom fields, Tags. Workspace owner/admin by LOGIN only (an API key gets 403); agents and viewers get 403. Rate limited (CONTACT_EXPORT_PER_HOUR, default 5, answers 429) and capped (CONTACT_EXPORT_MAX_ROWS, default 200000, answers 400 EXPORT_TOO_LARGE). Audited; an admin's export emails the owner."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "List Contacts",
           "request": {
             "method": "GET",
