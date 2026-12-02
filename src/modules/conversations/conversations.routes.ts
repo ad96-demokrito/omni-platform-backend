@@ -180,6 +180,7 @@ conversationsRouter.post(
         : 400;
       res.status(statusCode).json({
         error: err?.message || "Failed to send message",
+        ...(err?.code === "WINDOW_CLOSED" ? { code: "WINDOW_CLOSED" } : {}),
       });
     }
   })
@@ -295,6 +296,7 @@ conversationsRouter.post(
         : 400;
       res.status(statusCode).json({
         error: err?.message || "Failed to send template message",
+        ...(err?.code === "WINDOW_CLOSED" ? { code: "WINDOW_CLOSED" } : {}),
       });
     }
   })

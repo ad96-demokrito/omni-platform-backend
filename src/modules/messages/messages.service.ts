@@ -22,7 +22,7 @@ import {
   signedMediaUrl,
   tenantOwnsKey,
 } from "../media/media.service";
-import { httpError, isUuid } from "../../utils/http-error";
+import { isUuid } from "../../utils/http-error";
 import { indexMessage } from "../search/search.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import { dispatchWebhookEvent } from "../webhooks/outgoing-webhooks.service";
@@ -360,10 +360,12 @@ export async function sendOutboundMessage(params: {
   if (channel.type === "whatsapp" && type !== "template") {
     const sessionWindow = computeSessionWindow(conversation.last_inbound_at, channel.type);
     if (!sessionWindow.isOpen) {
-      throw httpError(
-        422,
-        "The 24-hour customer care window has closed. Send an approved template message to re-engage this customer.",
-        { expose: true, code: "WINDOW_CLOSED" }
+      // `status` (not `statusCode`) is what the send routes read; `code` lets the client tell this case apart.
+      throw Object.assign(
+        new Error(
+          "The 24-hour customer care window has closed. Send an approved template message to re-engage this customer."
+        ),
+        { status: 422, code: "WINDOW_CLOSED" }
       );
     }
   }

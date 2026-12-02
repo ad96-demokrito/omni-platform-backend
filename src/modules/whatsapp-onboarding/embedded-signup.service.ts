@@ -133,6 +133,43 @@ export async function inspectTokenForWabaAndPhone(
 }
 
 /**
+ * Lists the WhatsApp Business Account ids this token was granted access to (debug_token granular scopes).
+ * Returns an empty list when it cannot be determined, so callers must treat "empty" as "unknown", not "none".
+ */
+export async function fetchTokenWabaIds(accessToken: string): Promise<string[]> {
+  const appId = process.env.META_APP_ID;
+  const appSecret = process.env.META_APP_SECRET;
+  if (!appId || !appSecret) return [];
+  try {
+    const debugUrl = new URL(`${GRAPH_API_BASE_URL}/debug_token`);
+    debugUrl.searchParams.set("input_token", accessToken);
+    debugUrl.searchParams.set("access_token", `${appId}|${appSecret}`);
+    const response = await fetch(debugUrl.toString(), { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) return [];
+    const body = (await response.json()) as {
+      data?: { granular_scopes?: Array<{ scope?: string; target_ids?: unknown }> };
+    };
+    const ids = new Set<string>();
+    for (const scope of body?.data?.granular_scopes ?? []) {
+      if (
+        scope.scope !== "whatsapp_business_management" &&
+        scope.scope !== "whatsapp_business_messaging"
+      ) {
+        continue;
+      }
+      if (!Array.isArray(scope.target_ids)) continue;
+      for (const id of scope.target_ids) {
+        if (typeof id === "string" && /^[0-9]{1,32}$/.test(id)) ids.add(id);
+      }
+    }
+    return [...ids];
+  } catch (err) {
+    log.warn("Could not read WABA ids from token", err instanceof Error ? err.message : err);
+    return [];
+  }
+}
+
+/**
  * Looks up which Facebook user authorised the token (debug_token `user_id`). It is stored on the channel so that
  * Meta's Deauthorize / Data Deletion callbacks, which only carry that id, can find and revoke the channel.
  * Best-effort: a failure here must not block onboarding, the channel just can't be matched by those callbacks.
@@ -302,7 +339,11 @@ export async function subscribeAppToWaba(wabaId: string, accessToken: string): P
     // Keep the status-only detail.
   }
   log.error(`Webhook subscription failed for WABA ${wabaId}: ${detail}`);
-  throw new EmbeddedSignupError(`Meta refused the webhook subscription for this WhatsApp account (${detail}).`);
+  throw new EmbeddedSignupError(
+    `Meta refused the webhook subscription for this WhatsApp account (${detail}). ` +
+      "Reconnect and make sure you grant access to the WhatsApp Business Account in the Meta popup; " +
+      "if it keeps failing, the account must belong to the business that owns this Meta app, or the app must be Live."
+  );
 }
 
 /**
@@ -341,7 +382,20 @@ export async function completeEmbeddedSignup(params: {
   // 1. Exchange OAuth code for permanent access token
   const accessToken = await exchangeCodeForToken(code);
 
-  // 2. Discover missing wabaId or phoneNumberId if not provided
+  // 2a. The browser-supplied WABA id is only a hint: if the token was not granted access to it (stale value from an
+  // earlier attempt, or an id that is not a WABA), Meta rejects every call on it. Trust the token instead.
+  if (wabaId) {
+    const grantedWabaIds = await fetchTokenWabaIds(accessToken);
+    if (grantedWabaIds.length > 0 && !grantedWabaIds.includes(wabaId)) {
+      log.warn(
+        `WABA id sent by the browser (${wabaId}) is not in the token's granted accounts; using the token's`
+      );
+      wabaId = undefined;
+      phoneNumberId = undefined;
+    }
+  }
+
+  // 2b. Discover missing wabaId or phoneNumberId if not provided
   if (!wabaId || !phoneNumberId) {
     const discovered = await inspectTokenForWabaAndPhone(accessToken);
     if (!wabaId && discovered.wabaId) wabaId = discovered.wabaId;
