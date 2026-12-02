@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { getGraphApiBaseUrl } from "../../../config/meta";
 import { buildCarouselReplyPayload } from "../carousel-reply";
 import {
   ChannelAdapter,
@@ -167,7 +168,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
       throw new Error("Channel is missing accessToken in credentials. Please reconnect the WhatsApp channel.");
     }
 
-    const baseUrl = credentials.apiBaseUrl || "https://graph.facebook.com/v20.0";
+    const baseUrl = getGraphApiBaseUrl();
     const url = `${baseUrl}/${credentials.phoneNumberId}/messages`;
 
     const body = buildOutboundBody(message);
@@ -232,7 +233,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     mediaId: string,
     credentials: { accessToken: string; apiBaseUrl?: string }
   ): Promise<{ buffer: Buffer; contentType: string }> {
-    const baseUrl = credentials.apiBaseUrl || "https://graph.facebook.com/v20.0";
+    const baseUrl = getGraphApiBaseUrl();
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);

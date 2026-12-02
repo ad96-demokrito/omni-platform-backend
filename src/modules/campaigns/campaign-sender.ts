@@ -55,6 +55,8 @@ const SKIP_REASON_LABELS: Record<FlowRunSkipReason, string> = {
   nothing_sent: "the flow produced no message to send",
 };
 
+const OPTED_OUT_ERROR = "Not sent: contact opted out of messages";
+
 const describeSkipReason = (reason: FlowRunSkipReason) => SKIP_REASON_LABELS[reason] ?? reason;
 
 /** Final campaign status once the send loop ends, based on per-recipient outcomes. */
@@ -100,6 +102,11 @@ export async function sendBroadcastNow(
 
   try {
     for (const recipient of recipients) {
+      if (recipient.opt_in_status === "opted_out") {
+        await markRecipientFailed(recipient.id, OPTED_OUT_ERROR);
+        failed++;
+        continue;
+      }
       try {
         const recipientVars = {
           name: recipient.name || "",
@@ -224,6 +231,11 @@ export async function processDueDripSteps(): Promise<{ processed: number; failed
   let failed = 0;
 
   for (const recipient of due) {
+    if (recipient.opt_in_status === "opted_out") {
+      await markRecipientFailed(recipient.id, OPTED_OUT_ERROR);
+      failed++;
+      continue;
+    }
     try {
       const campaign = await getCampaignByIdUnscoped(recipient.campaign_id);
       if (!campaign) {

@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import { Channel, updateChannel } from "../channels/channels.service";
 import { Logger } from "../../utils/logger";
+import { getGraphApiBaseUrl } from "../../config/meta";
 
 const log = new Logger("links");
 
@@ -38,7 +39,7 @@ export async function buildDeepLink(
       // If missing from credentials but we have phoneNumberId and accessToken, fetch from Meta Graph API
       if (!rawPhone && credentials?.phoneNumberId && credentials?.accessToken) {
         try {
-          const apiBaseUrl = credentials.apiBaseUrl || "https://graph.facebook.com/v21.0";
+          const apiBaseUrl = getGraphApiBaseUrl();
           log.info(`Resolving phone number details from Meta for Phone ID: ${credentials.phoneNumberId}...`);
           const res = await fetch(
             `${apiBaseUrl}/${credentials.phoneNumberId}?fields=display_phone_number,verified_name`,

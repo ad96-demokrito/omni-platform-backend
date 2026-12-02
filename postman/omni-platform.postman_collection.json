@@ -73,6 +73,14 @@
     {
       "key": "embeddedSignupChannelId",
       "value": ""
+    },
+    {
+      "key": "metaSignedRequest",
+      "value": ""
+    },
+    {
+      "key": "metaDeletionCode",
+      "value": ""
     }
   ],
   "item": [
@@ -709,6 +717,50 @@
               }
             }
           ]
+        },
+        {
+          "name": "Set Contact Opt-in / Opt-out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contacts/{{contactId}}/opt-in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contacts",
+                "{{contactId}}",
+                "opt-in"
+              ]
+            },
+            "description": "Records or withdraws WhatsApp messaging consent. status: opted_in | opted_out. Opted-out contacts are skipped by campaigns.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"opted_in\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Updated', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -1002,22 +1054,43 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/assign",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "conversations", "{{conversationId}}", "assign"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "assign"
+              ]
             },
             "description": "Owner/admin/agent only. agentUserId: null unassigns. The assignee must be an active owner/admin/agent of the same workspace.",
-            "body": { "mode": "raw", "raw": "{\n  \"agentUserId\": null\n}" }
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agentUserId\": null\n}"
+            }
           },
           "response": [],
           "event": [
             {
               "listen": "test",
-              "script": { "type": "text/javascript", "exec": ["pm.test('Status 204', () => pm.response.code === 204);"] }
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.code === 204);"
+                ]
+              }
             }
           ]
         },
@@ -1025,11 +1098,23 @@
           "name": "Claim Conversation",
           "request": {
             "method": "POST",
-            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/claim",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "conversations", "{{conversationId}}", "claim"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "claim"
+              ]
             },
             "description": "Take an unassigned case for yourself (a pending case becomes open). 409 if another agent holds it or the case is closed."
           },
@@ -1037,7 +1122,12 @@
           "event": [
             {
               "listen": "test",
-              "script": { "type": "text/javascript", "exec": ["pm.test('Status 204 or 409', () => [204, 409].includes(pm.response.code));"] }
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204 or 409', () => [204, 409].includes(pm.response.code));"
+                ]
+              }
             }
           ]
         },
@@ -1046,22 +1136,43 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/team",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "conversations", "{{conversationId}}", "team"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "team"
+              ]
             },
             "description": "Owner/admin/agent only. teamId: null clears the team.",
-            "body": { "mode": "raw", "raw": "{\n  \"teamId\": \"{{teamId}}\"\n}" }
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"teamId\": \"{{teamId}}\"\n}"
+            }
           },
           "response": [],
           "event": [
             {
               "listen": "test",
-              "script": { "type": "text/javascript", "exec": ["pm.test('Status 204', () => pm.response.code === 204);"] }
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.code === 204);"
+                ]
+              }
             }
           ]
         },
@@ -1070,22 +1181,43 @@
           "request": {
             "method": "PATCH",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/status",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "conversations", "{{conversationId}}", "status"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "status"
+              ]
             },
             "description": "status: open | pending | closed. Closing stamps resolved_at; reopening (open/pending) clears it. Owner/admin/agent only.",
-            "body": { "mode": "raw", "raw": "{\n  \"status\": \"closed\"\n}" }
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"closed\"\n}"
+            }
           },
           "response": [],
           "event": [
             {
               "listen": "test",
-              "script": { "type": "text/javascript", "exec": ["pm.test('Status 204', () => pm.response.code === 204);"] }
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.code === 204);"
+                ]
+              }
             }
           ]
         },
@@ -1093,15 +1225,38 @@
           "name": "List My Open Conversations (filters)",
           "request": {
             "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
             "url": {
               "raw": "{{baseUrl}}/api/conversations?status=open&assignedTo=me",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "conversations"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations"
+              ],
               "query": [
-                { "key": "status", "value": "open", "description": "open | pending | closed" },
-                { "key": "assignedTo", "value": "me", "description": "me | unassigned | <user id>" },
-                { "key": "teamId", "value": "", "description": "<team id>", "disabled": true }
+                {
+                  "key": "status",
+                  "value": "open",
+                  "description": "open | pending | closed"
+                },
+                {
+                  "key": "assignedTo",
+                  "value": "me",
+                  "description": "me | unassigned | <user id>"
+                },
+                {
+                  "key": "teamId",
+                  "value": "",
+                  "description": "<team id>",
+                  "disabled": true
+                }
               ]
             },
             "description": "Server-side inbox filters. Each conversation includes assignedAgentName, assignedTeamId and assignedTeamName."
@@ -1110,7 +1265,12 @@
           "event": [
             {
               "listen": "test",
-              "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.code === 200);"] }
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
             }
           ]
         },
@@ -1119,16 +1279,30 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/teams",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "teams"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "teams"
+              ]
             },
             "description": "Owner/admin only. Other endpoints: GET /api/teams (any role), PATCH /api/teams/:id, DELETE /api/teams/:id, PUT /api/teams/:id/members { userIds: [...] }.",
-            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Support\"\n}" }
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Support\"\n}"
+            }
           },
           "response": [],
           "event": [
@@ -1756,6 +1930,42 @@
               }
             }
           ]
+        },
+        {
+          "name": "Campaign Consent Summary",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/consent",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "consent"
+              ]
+            },
+            "description": "Counts of recipients that are opted in, have no recorded permission, or opted out."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Has counts', () => { const j = pm.response.json(); pm.expect(j).to.have.all.keys('optedIn','unknown','optedOut'); });"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -2057,6 +2267,43 @@
               }
             }
           ]
+        },
+        {
+          "name": "Delete Template",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{embeddedSignupChannelId}}/templates/postman_test_template",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{embeddedSignupChannelId}}",
+                "templates",
+                "postman_test_template"
+              ]
+            },
+            "description": "Deletes every language version of a template by name (owner/admin). Meta blocks reusing the name for 30 days. Returns 204."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Deleted or Meta error', () => [204,400].includes(pm.response.code));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -2276,8 +2523,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -2285,8 +2538,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/products",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "products"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
             }
           },
           "event": [
@@ -2308,15 +2566,29 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/products?limit=20&page=1",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "products"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ],
               "query": [
-                { "key": "limit", "value": "20" },
-                { "key": "page", "value": "1" }
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
               ]
             }
           }
@@ -2326,12 +2598,22 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/products/sku/PROD-AUDIO-001",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "products", "sku", "PROD-AUDIO-001"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "sku",
+                "PROD-AUDIO-001"
+              ]
             }
           }
         }
@@ -2345,8 +2627,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -2354,8 +2642,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/orders",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
             }
           },
           "event": [
@@ -2377,12 +2670,21 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/orders/stats",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "stats"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "stats"
+              ]
             }
           }
         },
@@ -2391,15 +2693,29 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/orders?limit=20&page=1",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ],
               "query": [
-                { "key": "limit", "value": "20" },
-                { "key": "page", "value": "1" }
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
               ]
             }
           }
@@ -2409,8 +2725,14 @@
           "request": {
             "method": "PATCH",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -2418,8 +2740,15 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/orders/{{orderId}}/status",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "{{orderId}}", "status"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "status"
+              ]
             }
           }
         }
@@ -2433,8 +2762,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -2442,8 +2777,15 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/payments/razorpay/link",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "payments", "razorpay", "link"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "razorpay",
+                "link"
+              ]
             }
           }
         },
@@ -2452,8 +2794,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -2461,8 +2809,15 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/payments/stripe/session",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "payments", "stripe", "session"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "stripe",
+                "session"
+              ]
             }
           }
         },
@@ -2471,8 +2826,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -2480,8 +2841,14 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/payments/manual",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "payments", "manual"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "manual"
+              ]
             }
           }
         }
@@ -2495,12 +2862,21 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/system/status",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "system", "status"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "system",
+                "status"
+              ]
             }
           }
         },
@@ -2509,13 +2885,27 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/system/logs?limit=50",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "system", "logs"],
-              "query": [{ "key": "limit", "value": "50" }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "system",
+                "logs"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
             }
           }
         },
@@ -2524,13 +2914,27 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/system/errors?limit=50",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "system", "errors"],
-              "query": [{ "key": "limit", "value": "50" }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "system",
+                "errors"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
             }
           }
         }
@@ -3436,6 +3840,211 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "19. Meta compliance callbacks (App Review)",
+      "item": [
+        {
+          "name": "Data Deletion Callback",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/data-deletion",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "data-deletion"
+              ]
+            },
+            "description": "Meta calls this when a user removes the app and asks for data deletion. Public (no bearer token); verified with the app secret. Returns {url, confirmation_code}. Uses a fake Facebook user id, so it disables nothing unless a channel stored that id.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "signed_request",
+                  "value": "{{metaSignedRequest}}",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Builds a Meta-style signed_request for a fake Facebook user id, signed with the app secret.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const b64u = (s) => CryptoJS.enc.Base64.stringify(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');",
+                  "const payload = b64u(CryptoJS.enc.Utf8.parse(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now()/1000), user_id: '1234567890' })));",
+                  "const sig = b64u(CryptoJS.HmacSHA256(payload, secret));",
+                  "pm.collectionVariables.set('metaSignedRequest', sig + '.' + payload);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns confirmation code', () => { const j = pm.response.json(); pm.expect(j.confirmation_code).to.match(/^DEL-OMNI-/); pm.collectionVariables.set('metaDeletionCode', j.confirmation_code); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deauthorize Callback",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/deauthorize",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "deauthorize"
+              ]
+            },
+            "description": "Meta calls this when a user removes the app. Disables that user's channels and drops the stored token.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "signed_request",
+                  "value": "{{metaSignedRequest}}",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Builds a Meta-style signed_request for a fake Facebook user id, signed with the app secret.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const b64u = (s) => CryptoJS.enc.Base64.stringify(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');",
+                  "const payload = b64u(CryptoJS.enc.Utf8.parse(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now()/1000), user_id: '1234567890' })));",
+                  "const sig = b64u(CryptoJS.HmacSHA256(payload, secret));",
+                  "pm.collectionVariables.set('metaSignedRequest', sig + '.' + payload);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data Deletion Callback (bad signature)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/data-deletion",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "data-deletion"
+              ]
+            },
+            "description": "Must answer 400 for a forged signed_request.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "signed_request",
+                  "value": "forged.payload",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Rejected', () => pm.response.code === 400);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data Deletion Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/data-deletion/status?code={{metaDeletionCode}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "data-deletion",
+                "status"
+              ],
+              "query": [
+                {
+                  "key": "code",
+                  "value": "{{metaDeletionCode}}"
+                }
+              ]
+            },
+            "description": "Public status lookup used by the /data-deletion page."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Found', () => pm.response.code === 200 && pm.response.json().status === 'completed');"
                 ]
               }
             }

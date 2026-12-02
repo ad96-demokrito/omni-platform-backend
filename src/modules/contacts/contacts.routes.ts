@@ -20,6 +20,7 @@ import {
   normalizeTags,
 } from "./contacts.service";
 import { listChannels } from "../channels/channels.service";
+import { setContactOptIn } from "./opt-in";
 import {
   attributeKeysForExport,
   buildColumns,
@@ -172,7 +173,8 @@ contactsRouter.get(
 contactsRouter.post(
   "/",
   asyncHandler(async (req: AuthedRequest, res: Response) => {
-    let { channelId, externalId, name, email, tags, attributes, countryCode, defaultCountryCode } = req.body || {};
+    let { channelId, externalId, name, email, tags, attributes, countryCode, defaultCountryCode, optIn } =
+      req.body || {};
 
     if (!externalId) {
       return res.status(400).json({ error: "externalId / phone number is required" });
@@ -196,6 +198,7 @@ contactsRouter.post(
       tags,
       attributes,
       countryCode: countryCode || defaultCountryCode || "91",
+      optIn: optIn === true,
     });
 
     res.status(201).json(contact);
@@ -219,6 +222,21 @@ contactsRouter.patch(
     }
 
     res.json(updated);
+  })
+);
+
+/** Records or withdraws a contact's messaging consent (the agent confirmed it with the customer). */
+contactsRouter.post(
+  "/:id/opt-in",
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const status = req.body?.status;
+    if (status !== "opted_in" && status !== "opted_out") {
+      throw httpError(400, "status must be 'opted_in' or 'opted_out'");
+    }
+    if (!isUuid(req.params.id)) throw httpError(404, "Contact not found");
+    const updated = await setContactOptIn(req.auth!.tenantId, req.params.id, status, "agent");
+    if (!updated) throw httpError(404, "Contact not found");
+    res.json({ id: req.params.id, optInStatus: status });
   })
 );
 
@@ -326,7 +344,16 @@ contactsRouter.post(
       });
     }
 
-    const result = await importContactsFromRows(req.auth!.tenantId, channelId, rows, defaultTags, defaultCountryCode);
+    // Multipart form fields arrive as strings.
+    const optIn = String(req.body.optIn) === "true";
+    const result = await importContactsFromRows(
+      req.auth!.tenantId,
+      channelId,
+      rows,
+      defaultTags,
+      defaultCountryCode,
+      optIn
+    );
 
     res.json({
       success: true,

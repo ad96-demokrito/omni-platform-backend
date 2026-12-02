@@ -8,6 +8,7 @@ import {
   claimOnHumanReply,
   pauseBotForConversation,
   reopenOnCustomerMessage,
+  computeSessionWindow,
 } from "../conversations/conversations.service";
 import { getChannelWithCredentials } from "../channels/channels.service";
 import { getAdapter } from "../channels/channel-registry";
@@ -21,11 +22,12 @@ import {
   signedMediaUrl,
   tenantOwnsKey,
 } from "../media/media.service";
-import { isUuid } from "../../utils/http-error";
+import { httpError, isUuid } from "../../utils/http-error";
 import { indexMessage } from "../search/search.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import { dispatchWebhookEvent } from "../webhooks/outgoing-webhooks.service";
 import { assertWithinLimit, recordUsage } from "../billing/plan-limits.service";
+import { logger } from "../../utils/logger";
 
 /**
  * Messages live in MongoDB, not Postgres — per architecture doc §3, chat
@@ -161,9 +163,42 @@ function toMessage(doc: MessageDoc): Message {
 // widget reads every few seconds) is three wasted round trips each time. A failed attempt is retried on the next call.
 let messageIndexesReady: Promise<void> | null = null;
 
+const MONGO_DUPLICATE_KEY_ERROR = 11000;
+
+function isDuplicateKeyError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === MONGO_DUPLICATE_KEY_ERROR;
+}
+
+// Meta retries webhooks, and two retries can arrive at the same moment, which a find-then-insert check cannot
+// catch. These unique indexes make the database the final judge. They are created best-effort: if old data already
+// holds duplicates the index fails, we log it and keep serving (the find-then-insert check still applies).
+let dedupIndexesReady: Promise<void> | null = null;
+
+function ensureDedupIndexes(): Promise<void> {
+  if (!dedupIndexesReady) {
+    dedupIndexesReady = (async () => {
+      try {
+        const db = await getMongoDb();
+        await db.collection("messages").createIndex(
+          { tenantId: 1, providerMessageId: 1, direction: 1 },
+          { unique: true, partialFilterExpression: { providerMessageId: { $type: "string" } } }
+        );
+        await db.collection("message_status_events").createIndex(
+          { tenantId: 1, providerMessageId: 1, status: 1 },
+          { unique: true, partialFilterExpression: { providerMessageId: { $type: "string" } } }
+        );
+      } catch (err) {
+        logger.warn("Could not create unique dedup indexes for messages (existing duplicates?)", err);
+      }
+    })();
+  }
+  return dedupIndexesReady;
+}
+
 async function getMessagesCollection() {
   const db = await getMongoDb();
   const collection = db.collection<MessageDoc>("messages");
+  await ensureDedupIndexes();
   if (!messageIndexesReady) {
     messageIndexesReady = Promise.all([
       collection.createIndex({ conversationId: 1, sentAt: 1 }),
@@ -186,6 +221,7 @@ async function getMessageStatusEventsCollection() {
   await collection.createIndex({ providerMessageId: 1 });
   await collection.createIndex({ messageId: 1 });
   await collection.createIndex({ tenantId: 1, timestamp: -1 });
+  await ensureDedupIndexes();
   return collection;
 }
 
@@ -219,7 +255,16 @@ export async function recordInboundMessage(params: {
     sentAt,
     providerMessageId,
   };
-  await collection.insertOne(doc);
+  try {
+    await collection.insertOne(doc);
+  } catch (err) {
+    // A concurrent retry of the same webhook won the race: treat it as the duplicate it is.
+    if (providerMessageId && isDuplicateKeyError(err)) {
+      const existing = await collection.findOne({ providerMessageId });
+      if (existing) return { message: toMessage(existing), isDuplicate: true };
+    }
+    throw err;
+  }
   await recordUsage(tenantId, "messages");
   await touchLastInboundAt(conversationId, sentAt);
   // A new (non-duplicate) customer message reopens a closed case; the message is already saved,
@@ -294,8 +339,12 @@ export async function sendOutboundMessage(params: {
     throw Object.assign(new Error("Invalid media reference"), { status: 400 });
   }
 
-  const conversation = await queryOne<{ channel_id: string; contact_external_id: string }>(
-    `SELECT c.channel_id, ct.external_id AS contact_external_id
+  const conversation = await queryOne<{
+    channel_id: string;
+    contact_external_id: string;
+    last_inbound_at: string | null;
+  }>(
+    `SELECT c.channel_id, c.last_inbound_at, ct.external_id AS contact_external_id
      FROM conversations c
      JOIN contacts ct ON ct.id = c.contact_id
      WHERE c.id = $1 AND c.tenant_id = $2`,
@@ -305,6 +354,19 @@ export async function sendOutboundMessage(params: {
 
   const channel = await getChannelWithCredentials(tenantId, conversation.channel_id);
   if (!channel) throw new Error("Channel not found");
+
+  // WhatsApp only allows free-form messages within 24 hours of the customer's last message; after that only an
+  // approved template may be sent. Refusing here gives a clear error instead of a Meta rejection (131047).
+  if (channel.type === "whatsapp" && type !== "template") {
+    const sessionWindow = computeSessionWindow(conversation.last_inbound_at, channel.type);
+    if (!sessionWindow.isOpen) {
+      throw httpError(
+        422,
+        "The 24-hour customer care window has closed. Send an approved template message to re-engage this customer.",
+        { expose: true, code: "WINDOW_CLOSED" }
+      );
+    }
+  }
 
   const adapter = getAdapter(channel.type);
 
@@ -494,7 +556,7 @@ export async function recordMessageStatusEvent(params: {
   errorCode?: string;
   errorMessage?: string;
   timestamp: Date;
-}): Promise<{ conversationId?: string }> {
+}): Promise<{ conversationId?: string; isDuplicate: boolean }> {
   const { tenantId, providerMessageId, status, errorCode, errorMessage, timestamp } = params;
 
   const messagesCol = await getMessagesCollection();
@@ -502,16 +564,23 @@ export async function recordMessageStatusEvent(params: {
 
   // Record status event in audit collection
   const statusEventsCol = await getMessageStatusEventsCollection();
-  await statusEventsCol.insertOne({
-    id: uuidv4(),
-    tenantId,
-    messageId: messageDoc?.id || "unknown",
-    providerMessageId,
-    status,
-    errorCode,
-    errorMessage,
-    timestamp,
-  });
+  let isDuplicate = false;
+  try {
+    await statusEventsCol.insertOne({
+      id: uuidv4(),
+      tenantId,
+      messageId: messageDoc?.id || "unknown",
+      providerMessageId,
+      status,
+      errorCode,
+      errorMessage,
+      timestamp,
+    });
+  } catch (err) {
+    // Same provider message and status already recorded: Meta is replaying the webhook.
+    if (!isDuplicateKeyError(err)) throw err;
+    isDuplicate = true;
+  }
 
   // Update latest status on the message doc
   if (messageDoc) {
@@ -542,8 +611,8 @@ export async function recordMessageStatusEvent(params: {
       },
       { conversationId: messageDoc.conversationId }
     ).catch(() => {});
-    return { conversationId: messageDoc.conversationId };
+    return { conversationId: messageDoc.conversationId, isDuplicate };
   }
 
-  return {};
+  return { isDuplicate };
 }

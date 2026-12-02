@@ -229,3 +229,32 @@ export async function createTemplate(
   }
   return response.json() as Promise<{ id: string; status: string; category: string }>;
 }
+
+/**
+ * Deletes every language version of a template by name (`DELETE /{waba}/message_templates?name=`).
+ * Meta blocks reuse of the name for 30 days afterwards; the caller should say so in the UI.
+ */
+export async function deleteTemplate(
+  wabaId: string,
+  accessToken: string,
+  apiBaseUrl: string,
+  name: string
+): Promise<void> {
+  const url = new URL(`${apiBaseUrl}/${wabaId}/message_templates`);
+  url.searchParams.set("name", name);
+  const response = await fetch(url.toString(), {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.ok) return;
+
+  let message = `Meta API error (${response.status})`;
+  try {
+    const body = (await response.json()) as { error?: { message?: string } };
+    if (body?.error?.message) message = `Meta: ${body.error.message}`;
+  } catch {
+    // Non-JSON error body: keep the status-only message.
+  }
+  throw new Error(message);
+}

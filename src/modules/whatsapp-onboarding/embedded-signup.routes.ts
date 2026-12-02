@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
+import { getGraphApiVersion } from "../../config/meta";
 import {
   completeEmbeddedSignup,
   getOnboardingCapacity,
@@ -19,6 +20,7 @@ whatsappOnboardingRouter.get("/config", (_req, res) => {
   res.json({
     appId: process.env.META_APP_ID || null,
     configId: process.env.META_EMBEDDED_SIGNUP_CONFIG_ID || null,
+    graphApiVersion: getGraphApiVersion(),
   });
 });
 
@@ -60,8 +62,9 @@ whatsappOnboardingRouter.post(
         phoneNumberId,
         displayName,
       });
-      const { credentials: _omit, ...safe } = channel;
-      res.status(201).json(safe);
+      const { credentials, ...safe } = channel;
+      // The stored credentials never leave the server; only the registration outcome is shown so the UI can warn.
+      res.status(201).json({ ...safe, registrationStatus: credentials?.registrationStatus ?? null });
     } catch (err) {
       if (err instanceof EmbeddedSignupError) {
         return res.status(400).json({ error: err.message });

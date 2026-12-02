@@ -1,4 +1,5 @@
-import { Router } from "express";
+import crypto from "crypto";
+import { Request, Router } from "express";
 import { queryOne } from "../../db/pool";
 import { getAdapter } from "../channels/channel-registry";
 import { findOrCreateContact } from "../contacts/contacts.service";
@@ -12,6 +13,14 @@ import { asyncHandler } from "../../middleware/async-handler";
 import { uploadMedia } from "../../db/object-storage";
 import { Logger } from "../../utils/logger";
 import { parseCarouselReplyPayload } from "../channels/carousel-reply";
+import { parseTemplateStatusUpdates } from "../whatsapp-onboarding/template-status";
+import { emitRealtimeEvent } from "../realtime/websocket.service";
+import { AuditService } from "../audit/audit.service";
+import {
+  markOptedInFromInboundMessage,
+  parseOptKeyword,
+  setContactOptIn,
+} from "../contacts/opt-in";
 import {
   getChannelByIdUnscoped,
   findWhatsAppChannel,
@@ -138,11 +147,37 @@ async function processInboundWebhook(
     return { status: 401 };
   }
 
+  // Template review outcomes (message_template_status_update): record them and nudge the tenant's open screens.
+  if (channelType === "whatsapp") {
+    for (const update of parseTemplateStatusUpdates(parsedBody)) {
+      await AuditService.record({
+        tenantId: channel.tenant_id,
+        action: "whatsapp.template_status",
+        resourceType: "channel",
+        resourceId: channel.id,
+        details: {
+          templateName: update.templateName,
+          language: update.language,
+          event: update.event,
+          reason: update.reason,
+        },
+      });
+      await emitRealtimeEvent(channel.tenant_id, "template:status", {
+        channelId: channel.id,
+        templateName: update.templateName,
+        event: update.event,
+        reason: update.reason,
+      }).catch((err) => {
+        log.error(`template status realtime emit failed for channel ${channel.id}:`, err);
+      });
+    }
+  }
+
   // 1. Process delivery receipts and ecosystem status callbacks
   if (typeof adapter.parseStatusWebhook === "function") {
     const statusUpdates = adapter.parseStatusWebhook(parsedBody);
     for (const update of statusUpdates) {
-      const { conversationId } = await recordMessageStatusEvent({
+      const { conversationId, isDuplicate } = await recordMessageStatusEvent({
         tenantId: channel.tenant_id,
         providerMessageId: update.providerMessageId,
         status: update.status,
@@ -163,7 +198,8 @@ async function processInboundWebhook(
         log.error(`campaign receipt update failed for ${update.providerMessageId}:`, err);
       });
 
-      if (conversationId) {
+      // A replayed receipt must not advance a flow a second time; the campaign receipt above is idempotent.
+      if (conversationId && !isDuplicate) {
         // Trigger state machine transition along Delivered or Failed port
         await handleDeliveryStatusCallback({
           tenantId: channel.tenant_id,
@@ -243,6 +279,20 @@ async function processInboundWebhook(
       continue;
     }
 
+    // Consent: STOP / START replies change the contact's opt-in state; any other first message from the customer
+    // counts as them opening the conversation. Flows still run, so a tenant can answer the keyword.
+    const optKeyword = msg.type === "text" ? parseOptKeyword(msg.text) : null;
+    if (optKeyword) {
+      await setContactOptIn(
+        channel.tenant_id,
+        contact.id,
+        optKeyword === "opt_out" ? "opted_out" : "opted_in",
+        "keyword"
+      );
+    } else {
+      await markOptedInFromInboundMessage(channel.tenant_id, contact.id);
+    }
+
     if (msg.type === "order") {
       try {
         const rawOrder = (msg.raw as any)?.order;
@@ -300,6 +350,22 @@ async function processInboundWebhook(
 }
 
 /**
+ * The exact bytes Meta signed. Re-serialising the parsed JSON can differ in whitespace and silently break signature
+ * checks, so a request without the captured raw body (not JSON) is refused instead.
+ */
+function requireRawBody(req: Request): string | null {
+  const { rawBody } = req as Request & { rawBody?: Buffer };
+  return rawBody ? rawBody.toString("utf8") : null;
+}
+
+/** Constant-time string comparison so the verify token can't be guessed byte by byte from response timing. */
+function safeEqual(received: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(received).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
  * WhatsApp Hub Verification handler (for Meta webhook challenge verification).
  * Works for both /webhooks/whatsapp and /webhooks/whatsapp/:channelId
  */
@@ -310,7 +376,7 @@ function handleWhatsAppVerification(req: any, res: any) {
 
   const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
 
-  if (mode === "subscribe" && token && verifyToken && token === verifyToken) {
+  if (mode === "subscribe" && typeof token === "string" && verifyToken && safeEqual(token, verifyToken)) {
     log.info("WhatsApp webhook verified successfully");
     return res.status(200).send(challenge);
   }
@@ -330,7 +396,8 @@ webhooksRouter.get("/whatsapp/:channelId", handleWhatsAppVerification);
 webhooksRouter.post(
   "/whatsapp",
   asyncHandler(async (req, res) => {
-    const rawBody = ((req as any).rawBody as Buffer | undefined)?.toString("utf8") ?? JSON.stringify(req.body);
+    const rawBody = requireRawBody(req);
+    if (rawBody === null) return res.sendStatus(400);
     const { status } = await processInboundWebhook(
       "whatsapp",
       undefined,
@@ -345,7 +412,8 @@ webhooksRouter.post(
 webhooksRouter.post(
   "/whatsapp/:channelId",
   asyncHandler(async (req, res) => {
-    const rawBody = ((req as any).rawBody as Buffer | undefined)?.toString("utf8") ?? JSON.stringify(req.body);
+    const rawBody = requireRawBody(req);
+    if (rawBody === null) return res.sendStatus(400);
     const { status } = await processInboundWebhook(
       "whatsapp",
       req.params.channelId,

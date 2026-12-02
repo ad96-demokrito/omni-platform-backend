@@ -3,6 +3,7 @@ import { indexContact, removeContactsFromIndex } from "../search/search.service"
 import { logger } from "../../utils/logger";
 import { assertWithinLimit, recordUsage } from "../billing/plan-limits.service";
 import * as XLSX from "xlsx";
+import { markContactsOptedIn } from "./opt-in";
 
 const log = logger.child({ module: "contacts-service" });
 
@@ -35,6 +36,10 @@ export interface Contact {
     email?: string;
     [key: string]: any;
   };
+  /** Messaging consent: see migration 027 and contacts/opt-in.ts. */
+  opt_in_status?: "opted_in" | "opted_out" | "unknown";
+  opt_in_source?: string | null;
+  opt_in_changed_at?: string | null;
   created_at: string;
 }
 
@@ -275,8 +280,10 @@ export async function createContact(params: {
   tags?: string[];
   attributes?: Record<string, any>;
   countryCode?: string;
+  /** The business confirms this person agreed to receive messages (recorded as opted in, never over an opt-out). */
+  optIn?: boolean;
 }): Promise<Contact> {
-  const { tenantId, channelId, externalId, name, email, tags, attributes = {}, countryCode = "91" } = params;
+  const { tenantId, channelId, externalId, name, email, tags, attributes = {}, countryCode = "91", optIn } = params;
 
   const normalizedExternalId = normalizePhoneNumber(externalId, countryCode);
 
@@ -306,6 +313,10 @@ export async function createContact(params: {
 
   if (!contact) throw new Error("Failed to create contact");
   if (!alreadyExists) await recordUsage(tenantId, "contacts");
+  if (optIn === true) {
+    await markContactsOptedIn(tenantId, [contact.id], "agent");
+    if (contact.opt_in_status !== "opted_out") contact.opt_in_status = "opted_in";
+  }
 
   syncContactIndex(contact);
 
@@ -591,9 +602,11 @@ export async function importContactsFromRows(
   channelId: string,
   rows: ContactImportRow[],
   defaultTags: string[] = [],
-  defaultCountryCode: string = "91"
+  defaultCountryCode: string = "91",
+  optIn: boolean = false
 ): Promise<ImportResult> {
   const normalizedDefaultTags = normalizeTags(defaultTags);
+  const consentedContactIds: string[] = [];
   const result: ImportResult = {
     total: rows.length,
     imported: 0,
@@ -662,7 +675,10 @@ export async function importContactsFromRows(
            WHERE id = $4 RETURNING *`,
           [normalizedExternalId, row.name?.trim() || null, updatedAttrs, existing.id]
         );
-        if (updated) syncContactIndex(updated);
+        if (updated) {
+          syncContactIndex(updated);
+          consentedContactIds.push(updated.id);
+        }
         result.updated++;
       } else {
         // Existing contacts above are still updated once the plan is full; only NEW contacts are held back.
@@ -686,6 +702,7 @@ export async function importContactsFromRows(
         if (created) {
           await recordUsage(tenantId, "contacts");
           syncContactIndex(created);
+          consentedContactIds.push(created.id);
           result.imported++;
         }
       }
@@ -697,6 +714,8 @@ export async function importContactsFromRows(
   if (skippedForPlanLimit > 0) {
     result.errors.push(`${skippedForPlanLimit} new contacts were not imported. ${planLimitMessage}`);
   }
+
+  if (optIn) await markContactsOptedIn(tenantId, consentedContactIds, "import");
 
   return result;
 }

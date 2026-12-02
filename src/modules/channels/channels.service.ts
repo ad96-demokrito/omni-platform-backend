@@ -4,6 +4,7 @@ import { assertWithinLimit } from "../billing/plan-limits.service";
 import {
   getMetaPhoneNumberDetails,
   getMetaWabaDetails,
+  unsubscribeAppFromWaba,
 } from "../whatsapp-onboarding/embedded-signup.service";
 
 export interface Channel {
@@ -311,6 +312,15 @@ export async function deleteChannel(
     throw Object.assign(new Error("Invalid channel ID or tenant ID"), { statusCode: 400 });
   }
 
+  // Stop Meta's webhooks for this WhatsApp account, unless another channel of the tenant still uses the same WABA.
+  const channel = await getChannelWithCredentials(tenantId, channelId);
+  const wabaId = channel?.type === "whatsapp" ? (channel.credentials?.wabaId as string | undefined) : undefined;
+  const accessToken = channel?.credentials?.accessToken as string | undefined;
+  if (wabaId && accessToken) {
+    const others = (await listChannels(tenantId)).filter((c) => c.id !== channelId && c.waba_id === wabaId);
+    if (others.length === 0) await unsubscribeAppFromWaba(wabaId, accessToken);
+  }
+
   const result = await query(
     "DELETE FROM channels WHERE id = $1 AND tenant_id = $2 RETURNING id",
     [channelId, tenantId]
@@ -441,4 +451,47 @@ export async function updateChannel(
     row.credentials = decryptObject(row.credentials);
   }
   return row;
+}
+
+/** Records which Meta (Facebook) user authorised a WhatsApp channel, so Meta's deauthorize/deletion callbacks can find it. */
+export async function setChannelMetaUserId(
+  tenantId: string,
+  channelId: string,
+  metaUserId: string
+): Promise<void> {
+  if (!isValidUuid(channelId) || !isValidUuid(tenantId)) return;
+  await query("UPDATE channels SET meta_user_id = $1 WHERE id = $2 AND tenant_id = $3", [
+    metaUserId,
+    channelId,
+    tenantId,
+  ]);
+}
+
+export interface MetaRevokedChannel {
+  id: string;
+  tenant_id: string;
+}
+
+/**
+ * Disables every channel connected by a Meta user and drops the stored Meta access token.
+ * With `wipe` the credentials and the Meta user id are removed entirely (data deletion).
+ *
+ * Tenant-agnostic by necessity: Meta's callback only carries the Facebook user id, so the tenants are discovered
+ * from the stored id rather than from a request. The conversation history stays with the tenant (it belongs to the
+ * business, not to the Meta user) and can be erased with the compliance module.
+ */
+export async function revokeChannelsForMetaUser(
+  metaUserId: string,
+  wipe: boolean
+): Promise<MetaRevokedChannel[]> {
+  const emptyCredentials = encryptObject({ revokedByMeta: true });
+  return query<MetaRevokedChannel>(
+    `UPDATE channels
+        SET status = 'disabled',
+            credentials = $2,
+            meta_user_id = CASE WHEN $3 THEN NULL ELSE meta_user_id END
+      WHERE meta_user_id = $1
+      RETURNING id, tenant_id`,
+    [metaUserId, emptyCredentials, wipe]
+  );
 }

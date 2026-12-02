@@ -128,6 +128,35 @@ function withLiveStatus<T extends Campaign>(campaign: T): T {
   return { ...campaign, status: "completed" };
 }
 
+export interface CampaignConsentSummary {
+  optedIn: number;
+  unknown: number;
+  optedOut: number;
+}
+
+/** How many of a campaign's recipients have recorded consent, no recorded answer, or opted out. */
+export async function getCampaignConsentSummary(
+  tenantId: string,
+  campaignId: string
+): Promise<CampaignConsentSummary> {
+  const rows = await query<{ opt_in_status: string; count: string }>(
+    `SELECT c.opt_in_status, COUNT(*)::text AS count
+       FROM campaign_recipients cr
+       JOIN campaigns camp ON camp.id = cr.campaign_id
+       JOIN contacts c ON c.id = cr.contact_id
+      WHERE cr.campaign_id = $1 AND camp.tenant_id = $2
+      GROUP BY c.opt_in_status`,
+    [campaignId, tenantId]
+  );
+  const summary: CampaignConsentSummary = { optedIn: 0, unknown: 0, optedOut: 0 };
+  for (const row of rows) {
+    if (row.opt_in_status === "opted_in") summary.optedIn = Number(row.count);
+    else if (row.opt_in_status === "opted_out") summary.optedOut = Number(row.count);
+    else summary.unknown += Number(row.count);
+  }
+  return summary;
+}
+
 export async function getCampaign(tenantId: string, campaignId: string): Promise<Campaign | null> {
   const sql = `
     SELECT
@@ -419,9 +448,9 @@ export async function setCampaignStatus(campaignId: string, status: Campaign["st
 export async function getRecipientsByStatus(
   campaignId: string,
   status: CampaignRecipient["status"]
-): Promise<(CampaignRecipient & { external_id: string; name: string | null; attributes?: any })[]> {
+): Promise<(CampaignRecipient & { external_id: string; name: string | null; attributes?: any; opt_in_status: string })[]> {
   return query(
-    `SELECT cr.*, c.external_id, c.name, c.attributes
+    `SELECT cr.*, c.external_id, c.name, c.attributes, c.opt_in_status
      FROM campaign_recipients cr
      JOIN contacts c ON c.id = cr.contact_id
      WHERE cr.campaign_id = $1 AND cr.status = $2`,
@@ -431,10 +460,16 @@ export async function getRecipientsByStatus(
 
 /** Every recipient row (across all campaigns) whose next scheduled send is due now. */
 export async function getDueDripRecipients(): Promise<
-  (CampaignRecipient & { external_id: string; name: string | null; attributes?: any; campaign_id: string })[]
+  (CampaignRecipient & {
+    external_id: string;
+    name: string | null;
+    attributes?: any;
+    campaign_id: string;
+    opt_in_status: string;
+  })[]
 > {
   return query(
-    `SELECT cr.*, c.external_id, c.name, c.attributes
+    `SELECT cr.*, c.external_id, c.name, c.attributes, c.opt_in_status
      FROM campaign_recipients cr
      JOIN contacts c ON c.id = cr.contact_id
      JOIN campaigns camp ON camp.id = cr.campaign_id

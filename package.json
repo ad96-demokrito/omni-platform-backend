@@ -10,6 +10,8 @@
     "migrate:prod": "node dist/db/migrate.js",
     "backfill:campaign-delivery": "ts-node-dev --transpile-only src/scripts/backfill-campaign-delivery.ts",
     "backfill:campaign-delivery:prod": "node dist/scripts/backfill-campaign-delivery.js",
+    "backfill:meta-user-id": "ts-node-dev --transpile-only src/scripts/backfill-meta-user-id.ts",
+    "backfill:meta-user-id:prod": "node dist/scripts/backfill-meta-user-id.js",
     "repair:drips": "ts-node-dev --transpile-only src/scripts/repair-drip-campaigns.ts",
     "repair:drips:prod": "node dist/scripts/repair-drip-campaigns.js",
     "reindex:search": "ts-node-dev --transpile-only src/scripts/reindex-search.ts",

@@ -8,6 +8,7 @@ import {
   deleteCampaign,
   getCampaignRecipients,
   getCampaignAnalytics,
+  getCampaignConsentSummary,
 } from "./campaigns.service";
 import { sendBroadcastNow, startDrip } from "./campaign-sender";
 import { DripStep, normalizeDripSteps } from "./campaigns.types";
@@ -42,6 +43,15 @@ campaignsRouter.get(
     const campaign = await getCampaign(req.auth!.tenantId, req.params.id);
     if (!campaign) return res.sendStatus(404);
     res.json(campaign);
+  })
+);
+
+campaignsRouter.get(
+  "/:id/consent",
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const campaign = await getCampaign(req.auth!.tenantId, req.params.id);
+    if (!campaign) return res.sendStatus(404);
+    res.json(await getCampaignConsentSummary(req.auth!.tenantId, req.params.id));
   })
 );
 

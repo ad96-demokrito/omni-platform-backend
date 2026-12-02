@@ -13,6 +13,7 @@ import { channelsRouter } from "./modules/channels/channels.routes";
 import { contactsRouter } from "./modules/contacts/contacts.routes";
 import { conversationsRouter } from "./modules/conversations/conversations.routes";
 import { webhooksRouter } from "./modules/webhooks/webhooks.routes";
+import { metaCallbacksRouter } from "./modules/webhooks/meta-callbacks.routes";
 import { outgoingWebhooksRouter } from "./modules/webhooks/outgoing-webhooks.routes";
 import { flowsRouter } from "./modules/flows/flows.routes";
 import { dealsRouter } from "./modules/deals/deals.routes";
@@ -162,6 +163,7 @@ app.use("/api/channels/webchat", webchatTenantRouter);
 
 app.use("/api/webhooks/subscriptions", outgoingWebhooksRouter);
 app.use("/webhooks/payments", paymentWebhooksRouter);
+app.use("/webhooks/meta", metaCallbacksRouter);
 app.use("/webhooks", webhooksRouter);
 
 // Global production-grade error handler
