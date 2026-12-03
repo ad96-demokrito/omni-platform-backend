@@ -400,6 +400,42 @@
           ]
         },
         {
+          "name": "Disconnect Channel (keeps history)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{disconnectChannelId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{disconnectChannelId}}"
+              ]
+            },
+            "description": "Owner/admin only. WhatsApp and Telegram channels are kept with status \"disconnected\" (token removed, default flow unlinked, Meta webhooks unsubscribed for WhatsApp); their contacts, conversations and campaigns stay. Sending through it returns 409 CHANNEL_DISCONNECTED. Calling it twice is safe. Other channel types are deleted. 404 for another tenant's channel id. Uses its own variable disconnectChannelId (set it to a throwaway channel) so a collection run does not disconnect the channel the other requests use."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Patch Channel (update display name)",
           "request": {
             "method": "PATCH",
@@ -2070,7 +2106,7 @@
                 "callback"
               ]
             },
-            "description": "",
+            "description": "Owner/admin only. Answers 409 when the WhatsApp number or Business Account is already connected in another workspace (nothing is registered or subscribed), 400 with a Diagnosis line when Meta refuses the webhook subscription, 429 when the weekly onboarding capacity is used up. Reconnecting a number this workspace disconnected revives that channel. Needs a real one-time code from Meta, so the fake code below only exercises validation.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"code\": \"fake-auth-code\",\n  \"wabaId\": \"waba_postman_test\",\n  \"phoneNumberId\": \"phone_postman_test\",\n  \"displayName\": \"Postman Embedded Signup Test\"\n}"

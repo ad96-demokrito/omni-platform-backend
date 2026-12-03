@@ -139,6 +139,13 @@ async function processInboundWebhook(
     return { status: 200 };
   }
 
+  // A channel the tenant disconnected (or Meta revoked) keeps its history but takes no new traffic. Answer 200 so the
+  // provider does not retry.
+  if (channel.status !== "active") {
+    log.warn(`Ignoring ${channelType} webhook for inactive channel ${channel.id} (status ${channel.status})`);
+    return { status: 200 };
+  }
+
   const adapter = getAdapter(channelType);
 
   const signatureOk = adapter.verifyWebhookSignature(rawBody, headers, channel.credentials || {});

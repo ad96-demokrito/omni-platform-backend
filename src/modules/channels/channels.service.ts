@@ -78,6 +78,11 @@ function maskToken(token?: string | null): string {
   return `${token.slice(0, 6)}...••••...${token.slice(-4)}`;
 }
 
+/** Meta ids are numeric strings; anything else is not stored in the plain lookup columns. */
+function metaIdOrNull(value: unknown): string | null {
+  return typeof value === "string" && /^[0-9]{1,32}$/.test(value) ? value : null;
+}
+
 export async function createChannel(params: {
   tenantId: string;
   type: string;
@@ -88,10 +93,19 @@ export async function createChannel(params: {
   await assertWithinLimit(tenantId, "channels");
   const encryptedCredentials = encryptObject(credentials);
 
+  // phone_number_id has a unique index among active WhatsApp channels (migration 028): connecting a number that
+  // is already live in another workspace fails with a duplicate-key error (HTTP 409) instead of hijacking it.
   const row = await queryOne<Channel>(
-    `INSERT INTO channels (tenant_id, type, display_name, credentials)
-     VALUES ($1, $2, $3, $4) RETURNING *`,
-    [tenantId, type, displayName, encryptedCredentials]
+    `INSERT INTO channels (tenant_id, type, display_name, credentials, phone_number_id, waba_id)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [
+      tenantId,
+      type,
+      displayName,
+      encryptedCredentials,
+      type === "whatsapp" ? metaIdOrNull(credentials.phoneNumberId) : null,
+      type === "whatsapp" ? metaIdOrNull(credentials.wabaId) : null,
+    ]
   );
   if (row) {
     row.credentials = decryptObject(row.credentials);
@@ -304,6 +318,21 @@ export async function syncChannelMetadata(
   return getChannelSettings(tenantId, channelId);
 }
 
+/** Status of a channel the tenant disconnected: kept for its history, no longer connected to the provider. */
+export const CHANNEL_STATUS_DISCONNECTED = "disconnected";
+
+/** Messaging channels keep their contacts and conversations when disconnected; others are still deleted. */
+const SOFT_DISCONNECT_CHANNEL_TYPES = new Set(["whatsapp", "telegram"]);
+
+/** Provider secrets removed on disconnect so a disconnected channel can neither send nor be impersonated. */
+const DISCONNECT_REMOVED_CREDENTIAL_KEYS = ["accessToken", "botToken", "webhookSecretToken"];
+
+/**
+ * Disconnects a channel. WhatsApp and Telegram channels are kept with status "disconnected" (the provider token is
+ * removed and the default flow unlinked) so contacts, conversations and campaigns stay readable: deleting the row
+ * would cascade to all of them (migrations 001 and 003). Reconnecting the same WhatsApp number revives the row.
+ * Other channel types are deleted as before.
+ */
 export async function deleteChannel(
   tenantId: string,
   channelId: string
@@ -312,20 +341,95 @@ export async function deleteChannel(
     throw Object.assign(new Error("Invalid channel ID or tenant ID"), { statusCode: 400 });
   }
 
-  // Stop Meta's webhooks for this WhatsApp account, unless another channel of the tenant still uses the same WABA.
   const channel = await getChannelWithCredentials(tenantId, channelId);
-  const wabaId = channel?.type === "whatsapp" ? (channel.credentials?.wabaId as string | undefined) : undefined;
-  const accessToken = channel?.credentials?.accessToken as string | undefined;
+  if (!channel) return false;
+
+  if (!SOFT_DISCONNECT_CHANNEL_TYPES.has(channel.type)) {
+    const result = await query(
+      "DELETE FROM channels WHERE id = $1 AND tenant_id = $2 RETURNING id",
+      [channelId, tenantId]
+    );
+    return result.length > 0;
+  }
+
+  // Already disconnected: nothing left to undo.
+  if (channel.status === CHANNEL_STATUS_DISCONNECTED) return true;
+
+  const credentials = { ...(channel.credentials || {}) };
+
+  // Stop Meta's webhooks for this WhatsApp account, unless another live channel of the tenant uses the same WABA.
+  const wabaId = channel.type === "whatsapp" ? (credentials.wabaId as string | undefined) : undefined;
+  const accessToken = credentials.accessToken as string | undefined;
   if (wabaId && accessToken) {
-    const others = (await listChannels(tenantId)).filter((c) => c.id !== channelId && c.waba_id === wabaId);
+    const others = (await listChannels(tenantId)).filter(
+      (c) => c.id !== channelId && c.waba_id === wabaId && c.status === "active"
+    );
     if (others.length === 0) await unsubscribeAppFromWaba(wabaId, accessToken);
   }
 
+  for (const key of DISCONNECT_REMOVED_CREDENTIAL_KEYS) delete credentials[key];
+  credentials.disconnectedAt = new Date().toISOString();
+
   const result = await query(
-    "DELETE FROM channels WHERE id = $1 AND tenant_id = $2 RETURNING id",
-    [channelId, tenantId]
+    `UPDATE channels
+        SET status = $3, credentials = $4, default_flow_id = NULL
+      WHERE id = $1 AND tenant_id = $2
+      RETURNING id`,
+    [channelId, tenantId, CHANNEL_STATUS_DISCONNECTED, encryptObject(credentials)]
   );
   return result.length > 0;
+}
+
+/** Refuses to send through a channel that is not connected, with an error the UI can show as is. */
+export function assertChannelActive(channel: Pick<Channel, "status">): void {
+  if (channel.status === "active") return;
+  throw Object.assign(
+    new Error("This channel is disconnected. Reconnect it in Channels to send messages."),
+    { status: 409, code: "CHANNEL_DISCONNECTED" }
+  );
+}
+
+/**
+ * Whether another workspace already has this WhatsApp number or account connected (disconnected and
+ * Meta-revoked channels do not count). Tenant-agnostic by design: the point is to see across tenants. Reads only
+ * Meta ids; nothing about the other tenant is returned.
+ */
+export async function isWhatsAppConnectedElsewhere(identifiers: {
+  tenantId: string;
+  phoneNumberId: string;
+  wabaId: string;
+}): Promise<boolean> {
+  const { tenantId, phoneNumberId, wabaId } = identifiers;
+  if (!isValidUuid(tenantId)) return false;
+
+  const indexed = await queryOne<{ id: string }>(
+    `SELECT id FROM channels
+      WHERE type = 'whatsapp' AND tenant_id <> $1 AND status NOT IN ('disconnected', 'disabled')
+        AND (phone_number_id = $2 OR waba_id = $3)
+      LIMIT 1`,
+    [tenantId, phoneNumberId, wabaId]
+  );
+  if (indexed) return true;
+
+  // Channels created before migration 028 have no indexed ids until the backfill has run.
+  const unindexed = await query<Channel>(
+    `SELECT * FROM channels
+      WHERE type = 'whatsapp' AND tenant_id <> $1 AND status NOT IN ('disconnected', 'disabled')
+        AND phone_number_id IS NULL AND waba_id IS NULL`,
+    [tenantId]
+  );
+  return unindexed.some((row) => {
+    const creds = safeDecrypt(row.credentials);
+    return creds.phoneNumberId === phoneNumberId || creds.wabaId === wabaId;
+  });
+}
+
+function safeDecrypt(credentials: unknown): Record<string, any> {
+  try {
+    return credentials ? decryptObject(credentials) : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -334,42 +438,57 @@ export async function deleteChannel(
  * cannot query fields inside the ciphertext payload. This helper decrypts credentials
  * in-memory to accurately match incoming webhooks and embedded signup callbacks.
  */
-export async function findWhatsAppChannel(identifiers: {
-  phoneNumberId?: string;
-  wabaId?: string;
-  tenantId?: string;
-}): Promise<Channel | null> {
+export async function findWhatsAppChannel(
+  identifiers: {
+    phoneNumberId?: string;
+    wabaId?: string;
+    tenantId?: string;
+  },
+  options: { includeInactive?: boolean } = {}
+): Promise<Channel | null> {
   const { phoneNumberId, wabaId, tenantId } = identifiers;
   if (!phoneNumberId && !wabaId) return null;
+  if (tenantId && !isValidUuid(tenantId)) return null;
 
-  let sql = "SELECT * FROM channels WHERE type = 'whatsapp'";
-  const params: any[] = [];
+  // A phone number id identifies exactly one channel. The WABA id is only the key when no phone number is known
+  // (e.g. template status webhooks): a WABA can own several numbers, so it must not capture another number's traffic.
+  const column = phoneNumberId ? "phone_number_id" : "waba_id";
+  const value = (phoneNumberId ?? wabaId) as string;
+
+  // Disconnected and Meta-revoked channels no longer receive anything, but a tenant reconnecting a number
+  // (includeInactive) must find its old channel so the history re-attaches.
+  const filters = ["type = 'whatsapp'"];
+  const params: unknown[] = [];
   if (tenantId) {
-    if (!isValidUuid(tenantId)) return null;
     params.push(tenantId);
-    sql += ` AND tenant_id = $${params.length}`;
+    filters.push(`tenant_id = $${params.length}`);
   }
-  sql += " ORDER BY created_at DESC";
+  if (!options.includeInactive) filters.push("status = 'active'");
+  const where = filters.join(" AND ");
 
-  const rows = await query<Channel>(sql, params);
-  for (const row of rows) {
-    let creds: Record<string, any> = {};
-    try {
-      creds = row.credentials ? decryptObject(row.credentials) : {};
-    } catch {
-      creds = {};
-    }
+  const indexed = await queryOne<Channel>(
+    `SELECT * FROM channels WHERE ${where} AND ${column} = $${params.length + 1}
+      ORDER BY created_at DESC LIMIT 1`,
+    [...params, value]
+  );
+  if (indexed) {
+    indexed.credentials = safeDecrypt(indexed.credentials);
+    return indexed;
+  }
 
-    if (
-      phoneNumberId &&
-      (creds.phoneNumberId === phoneNumberId ||
+  // Channels created before migration 028 have no indexed ids until the backfill has run: decrypt those.
+  const unindexed = await query<Channel>(
+    `SELECT * FROM channels WHERE ${where} AND ${column} IS NULL ORDER BY created_at DESC`,
+    params
+  );
+  for (const row of unindexed) {
+    const creds = safeDecrypt(row.credentials);
+    const matches = phoneNumberId
+      ? creds.phoneNumberId === phoneNumberId ||
         creds.businessPhoneNumber === phoneNumberId ||
-        creds.displayPhoneNumber === phoneNumberId)
-    ) {
-      row.credentials = creds;
-      return row;
-    }
-    if (wabaId && creds.wabaId === wabaId) {
+        creds.displayPhoneNumber === phoneNumberId
+      : creds.wabaId === wabaId;
+    if (matches) {
       row.credentials = creds;
       return row;
     }
@@ -389,7 +508,8 @@ export async function findTelegramChannel(identifiers: {
   const { botUsername, botId, tenantId } = identifiers;
   if (!botUsername && !botId) return null;
 
-  let sql = "SELECT * FROM channels WHERE type = 'telegram'";
+  // Disconnected channels have no bot token and must not receive updates.
+  let sql = "SELECT * FROM channels WHERE type = 'telegram' AND status = 'active'";
   const params: any[] = [];
   if (tenantId) {
     if (!isValidUuid(tenantId)) return null;
@@ -440,12 +560,22 @@ export async function updateChannel(
 
   const row = await queryOne<Channel>(
     `UPDATE channels SET
-       display_name = COALESCE($1, display_name),
-       credentials  = COALESCE($2, credentials),
-       status       = COALESCE($3, status)
+       display_name    = COALESCE($1, display_name),
+       credentials     = COALESCE($2, credentials),
+       status          = COALESCE($3, status),
+       phone_number_id = CASE WHEN type = 'whatsapp' THEN COALESCE($6, phone_number_id) ELSE phone_number_id END,
+       waba_id         = CASE WHEN type = 'whatsapp' THEN COALESCE($7, waba_id) ELSE waba_id END
      WHERE id = $4 AND tenant_id = $5
      RETURNING *`,
-    [updates.displayName ?? null, encryptedCredentials ?? null, updates.status ?? null, channelId, tenantId]
+    [
+      updates.displayName ?? null,
+      encryptedCredentials ?? null,
+      updates.status ?? null,
+      channelId,
+      tenantId,
+      metaIdOrNull(updates.credentials?.phoneNumberId),
+      metaIdOrNull(updates.credentials?.wabaId),
+    ]
   );
   if (row) {
     row.credentials = decryptObject(row.credentials);

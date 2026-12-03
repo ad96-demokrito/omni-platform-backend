@@ -4,6 +4,7 @@ import {
   createChannel,
   updateChannel,
   findWhatsAppChannel,
+  isWhatsAppConnectedElsewhere,
   setChannelMetaUserId,
   Channel,
 } from "../channels/channels.service";
@@ -21,7 +22,16 @@ const GRAPH_API_BASE_URL = getGraphApiBaseUrl();
 /** Meta lets a new Tech Provider onboard 10 business customers per rolling 7 days until it is fully approved. */
 const DEFAULT_ONBOARDING_LIMIT = 10;
 
-export class EmbeddedSignupError extends Error {}
+export class EmbeddedSignupError extends Error {
+  constructor(
+    message: string,
+    /** HTTP status the route answers with; 400 unless the cause is a conflict. */
+    readonly statusCode: number = 400
+  ) {
+    super(message);
+    this.name = "EmbeddedSignupError";
+  }
+}
 
 export interface MetaPhoneDetails {
   id: string;
@@ -411,13 +421,26 @@ export async function completeEmbeddedSignup(params: {
 
   const metaUserId = await fetchMetaUserId(accessToken);
 
-  // Re-use the PIN of an already connected number: Meta needs the same PIN to re-register it.
-  const existingChannel = await findWhatsAppChannel({ tenantId, phoneNumberId, wabaId });
+  // A number (or account) that another workspace already has connected would send its messages to only one of
+  // them, so refuse before touching Meta. Disconnected channels do not count.
+  if (await isWhatsAppConnectedElsewhere({ tenantId, phoneNumberId, wabaId })) {
+    throw new EmbeddedSignupError(
+      "This WhatsApp number or Business Account is already connected to another workspace. " +
+        "Disconnect it there first, or use a different number.",
+      409
+    );
+  }
+
+  // Re-use the channel and PIN of a number this workspace connected before (including a disconnected one, so its
+  // history re-attaches): Meta needs the same PIN to re-register it.
+  const existingChannel = await findWhatsAppChannel({ tenantId, phoneNumberId, wabaId }, { includeInactive: true });
   const twoStepPin = (existingChannel?.credentials?.twoStepPin as string | undefined) || generateTwoStepPin();
 
-  // 3. Register the phone number (outcome recorded, not fatal) and subscribe to webhooks (fatal on failure)
-  const registrationStatus = await registerPhoneNumber(phoneNumberId, accessToken, twoStepPin);
+  // 3. Subscribe to webhooks first (fatal on failure) and only then register the number (outcome recorded, not
+  // fatal): registering sets the PIN at Meta, and if the subscription then failed the new PIN would be lost, because
+  // no channel is saved, and the next attempt could not re-register the number.
   await subscribeAppToWaba(wabaId, accessToken);
+  const registrationStatus = await registerPhoneNumber(phoneNumberId, accessToken, twoStepPin);
 
   // 4. Fetch official Meta phone number details and WABA details for display name & metadata
   const [metaPhone, metaWaba] = await Promise.all([

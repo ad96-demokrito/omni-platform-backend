@@ -1,4 +1,8 @@
-import { getChannelWithCredentials, getChannelByIdUnscoped } from "../channels/channels.service";
+import {
+  assertChannelActive,
+  getChannelWithCredentials,
+  getChannelByIdUnscoped,
+} from "../channels/channels.service";
 import {
   getCampaign,
   getCampaignByIdUnscoped,
@@ -82,6 +86,7 @@ export async function sendBroadcastNow(
 
   const channel = await getChannelWithCredentials(tenantId, campaign.channel_id);
   if (!channel) throw new Error("Channel not found");
+  assertChannelActive(channel);
 
   const definition = campaign.definition as BroadcastDefinition & FlowCampaignDefinition;
   const flowId = campaign.type === "flow" ? definition.flowId : definition.flowId;
@@ -250,6 +255,11 @@ export async function processDueDripSteps(): Promise<{ processed: number; failed
         failed++;
         continue;
       }
+      if (channel.status !== "active") {
+        await markRecipientFailed(recipient.id, "Channel is disconnected");
+        failed++;
+        continue;
+      }
 
       const definition = campaign.definition as DripDefinition;
       const step = definition.steps[recipient.current_step];
@@ -332,6 +342,7 @@ export async function startDrip(
 
   const channel = await getChannelWithCredentials(tenantId, campaign.channel_id);
   if (!channel) throw new Error("Channel not found");
+  assertChannelActive(channel);
 
   return startDripCampaign({ tenantId, campaignId: campaign.id, steps: normalized.steps });
 }

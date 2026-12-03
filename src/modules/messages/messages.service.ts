@@ -10,7 +10,7 @@ import {
   reopenOnCustomerMessage,
   computeSessionWindow,
 } from "../conversations/conversations.service";
-import { getChannelWithCredentials } from "../channels/channels.service";
+import { assertChannelActive, getChannelWithCredentials } from "../channels/channels.service";
 import { getAdapter } from "../channels/channel-registry";
 import { resolveHeaderMediaUrl } from "../../db/object-storage";
 import type { OutboundCarouselCard } from "../channels/adapters/channel-adapter.interface";
@@ -354,6 +354,7 @@ export async function sendOutboundMessage(params: {
 
   const channel = await getChannelWithCredentials(tenantId, conversation.channel_id);
   if (!channel) throw new Error("Channel not found");
+  assertChannelActive(channel);
 
   // WhatsApp only allows free-form messages within 24 hours of the customer's last message; after that only an
   // approved template may be sent. Refusing here gives a clear error instead of a Meta rejection (131047).
