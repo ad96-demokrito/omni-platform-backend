@@ -6,6 +6,8 @@ import {
   getMetaWabaDetails,
   unsubscribeAppFromWaba,
 } from "../whatsapp-onboarding/embedded-signup.service";
+import { applyPhoneHealth } from "../whatsapp-health/health-store";
+import { phoneValuesFromMeta } from "../whatsapp-health/health-values";
 
 export interface Channel {
   id: string;
@@ -28,6 +30,11 @@ export interface Channel {
   waba_id?: string | null;
   messaging_limit_tier?: string | null;
   messagingLimitTier?: string | null;
+  // Health columns (migration 029, plan/024): plain and queryable, kept current by webhooks and the reconcile job.
+  phone_status?: string | null;
+  throughput_level?: string | null;
+  quality_changed_at?: string | null;
+  health_synced_at?: string | null;
 }
 
 export interface ChannelSettings {
@@ -50,6 +57,10 @@ export interface ChannelSettings {
     codeVerificationStatus?: string | null;
     messagingLimitTier?: string | null;
     messaging_limit_tier?: string | null;
+    phoneStatus?: string | null;
+    throughputLevel?: string | null;
+    qualityChangedAt?: string | null;
+    healthSyncedAt?: string | null;
     wabaName?: string | null;
     timezoneId?: string | null;
     currency?: string | null;
@@ -123,9 +134,20 @@ export async function listChannels(tenantId: string): Promise<Channel[]> {
     status: string;
     default_flow_id: string | null;
     created_at: string;
+    quality_rating: string | null;
+    phone_status: string | null;
+    name_status: string | null;
+    code_verification_status: string | null;
+    messaging_limit_tier: string | null;
+    throughput_level: string | null;
+    quality_changed_at: string | null;
+    health_synced_at: string | null;
   }>(
-    `SELECT id, tenant_id, type, display_name, credentials, status, default_flow_id, created_at FROM channels
-     WHERE tenant_id = $1 ORDER BY created_at DESC`,
+    `SELECT id, tenant_id, type, display_name, credentials, status, default_flow_id, created_at,
+            quality_rating, phone_status, name_status, code_verification_status, messaging_limit_tier,
+            throughput_level, quality_changed_at, health_synced_at
+       FROM channels
+      WHERE tenant_id = $1 ORDER BY created_at DESC`,
     [tenantId]
   );
 
@@ -147,15 +169,22 @@ export async function listChannels(tenantId: string): Promise<Channel[]> {
       created_at: row.created_at,
       verified_name: creds.verifiedName || null,
       display_phone_number: creds.displayPhoneNumber || creds.businessPhoneNumber || null,
-      quality_rating: creds.qualityRating || null,
-      name_status: creds.nameStatus || null,
-      code_verification_status: creds.codeVerificationStatus || null,
+      // Health columns win; the credentials copy is the fallback until the first webhook, sync or reconcile fills them.
+      quality_rating: row.quality_rating || creds.qualityRating || null,
+      name_status: row.name_status || creds.nameStatus || null,
+      code_verification_status: row.code_verification_status || creds.codeVerificationStatus || null,
       bot_username: creds.botUsername || null,
       bot_first_name: creds.botFirstName || null,
       phone_number_id: creds.phoneNumberId || null,
       waba_id: creds.wabaId || null,
-      messaging_limit_tier: creds.messagingLimitTier || creds.messaging_limit_tier || null,
-      messagingLimitTier: creds.messagingLimitTier || creds.messaging_limit_tier || null,
+      messaging_limit_tier:
+        row.messaging_limit_tier || creds.messagingLimitTier || creds.messaging_limit_tier || null,
+      messagingLimitTier:
+        row.messaging_limit_tier || creds.messagingLimitTier || creds.messaging_limit_tier || null,
+      phone_status: row.phone_status,
+      throughput_level: row.throughput_level,
+      quality_changed_at: row.quality_changed_at,
+      health_synced_at: row.health_synced_at,
     };
   });
 }
@@ -230,11 +259,17 @@ export async function getChannelSettings(
       verifiedName: creds.verifiedName || null,
       displayPhoneNumber: creds.displayPhoneNumber || creds.businessPhoneNumber || null,
       businessPhoneNumber: creds.businessPhoneNumber || null,
-      qualityRating: creds.qualityRating || null,
-      nameStatus: creds.nameStatus || null,
-      codeVerificationStatus: creds.codeVerificationStatus || null,
-      messagingLimitTier: creds.messagingLimitTier || creds.messaging_limit_tier || null,
-      messaging_limit_tier: creds.messagingLimitTier || creds.messaging_limit_tier || null,
+      qualityRating: channel.quality_rating || creds.qualityRating || null,
+      nameStatus: channel.name_status || creds.nameStatus || null,
+      codeVerificationStatus: channel.code_verification_status || creds.codeVerificationStatus || null,
+      messagingLimitTier:
+        channel.messaging_limit_tier || creds.messagingLimitTier || creds.messaging_limit_tier || null,
+      messaging_limit_tier:
+        channel.messaging_limit_tier || creds.messagingLimitTier || creds.messaging_limit_tier || null,
+      phoneStatus: channel.phone_status || null,
+      throughputLevel: channel.throughput_level || null,
+      qualityChangedAt: channel.quality_changed_at || null,
+      healthSyncedAt: channel.health_synced_at || null,
       wabaName: creds.wabaName || null,
       timezoneId: creds.timezoneId || null,
       currency: creds.currency || null,
@@ -277,6 +312,13 @@ export async function syncChannelMetadata(
             creds.messaging_limit_tier = phoneDetails.messaging_limit_tier;
           }
           updated = true;
+          // Same values into the queryable health columns (with history and alerts).
+          await applyPhoneHealth({
+            tenantId,
+            channelId,
+            values: phoneValuesFromMeta(phoneDetails),
+            source: "manual",
+          });
         }
       }
 

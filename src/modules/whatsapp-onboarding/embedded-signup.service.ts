@@ -10,6 +10,8 @@ import {
 } from "../channels/channels.service";
 import { Logger } from "../../utils/logger";
 import { getGraphApiBaseUrl } from "../../config/meta";
+import { applyPhoneHealth } from "../whatsapp-health/health-store";
+import { phoneValuesFromMeta } from "../whatsapp-health/health-values";
 
 const log = new Logger("meta-onboarding");
 
@@ -41,6 +43,9 @@ export interface MetaPhoneDetails {
   code_verification_status?: string;
   name_status?: string;
   messaging_limit_tier?: string;
+  /** CONNECTED, FLAGGED, RESTRICTED, ... (plan/024). */
+  status?: string;
+  throughput?: { level?: string };
 }
 
 export interface MetaWabaDetails {
@@ -216,10 +221,12 @@ export async function getMetaPhoneNumberDetails(
     const url = new URL(`${GRAPH_API_BASE_URL}/${phoneNumberId}`);
     url.searchParams.set(
       "fields",
-      "id,verified_name,display_phone_number,quality_rating,code_verification_status,name_status,messaging_limit_tier"
+      "id,verified_name,display_phone_number,quality_rating,code_verification_status,name_status," +
+        "messaging_limit_tier,status,throughput"
     );
     const response = await fetch(url.toString(), {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       const errText = await response.text();
@@ -492,6 +499,7 @@ export async function completeEmbeddedSignup(params: {
       status: "active",
     });
     if (metaUserId) await setChannelMetaUserId(tenantId, existingChannel.id, metaUserId);
+    await storeSignupHealth(tenantId, existingChannel.id, metaPhone);
     return updated!;
   }
 
@@ -503,7 +511,30 @@ export async function completeEmbeddedSignup(params: {
     credentials,
   });
   if (metaUserId) await setChannelMetaUserId(tenantId, created.id, metaUserId);
+  await storeSignupHealth(tenantId, created.id, metaPhone);
   return created;
+}
+
+/**
+ * Saves the number's health (quality, status, name status, tier) into the queryable health columns. Best-effort: a
+ * failure here must not undo a successful onboarding, the first reconcile pass fills the columns anyway.
+ */
+async function storeSignupHealth(
+  tenantId: string,
+  channelId: string,
+  metaPhone: MetaPhoneDetails | null
+): Promise<void> {
+  if (!metaPhone) return;
+  try {
+    await applyPhoneHealth({
+      tenantId,
+      channelId,
+      values: phoneValuesFromMeta(metaPhone),
+      source: "manual",
+    });
+  } catch (err) {
+    log.warn("Could not store phone number health after signup", err instanceof Error ? err.message : err);
+  }
 }
 
 /**

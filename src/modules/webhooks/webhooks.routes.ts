@@ -14,6 +14,7 @@ import { uploadMedia } from "../../db/object-storage";
 import { Logger } from "../../utils/logger";
 import { parseCarouselReplyPayload } from "../channels/carousel-reply";
 import { parseTemplateStatusUpdates } from "../whatsapp-onboarding/template-status";
+import { handleHealthWebhook, recordTemplateStatusUpdate } from "../whatsapp-health/health-webhook";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import { AuditService } from "../audit/audit.service";
 import {
@@ -154,9 +155,15 @@ async function processInboundWebhook(
     return { status: 401 };
   }
 
+  // Number and template health (quality, status, category, account alerts): stored with history and alerted on.
+  if (channelType === "whatsapp") {
+    await handleHealthWebhook(channel, parsedBody);
+  }
+
   // Template review outcomes (message_template_status_update): record them and nudge the tenant's open screens.
   if (channelType === "whatsapp") {
     for (const update of parseTemplateStatusUpdates(parsedBody)) {
+      await recordTemplateStatusUpdate(channel, update);
       await AuditService.record({
         tenantId: channel.tenant_id,
         action: "whatsapp.template_status",

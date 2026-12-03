@@ -522,6 +522,29 @@ class EmailService {
     await this.sendEmail({ to: params.to, subject: `Your ${params.planName} plan has ended`, html });
   }
 
+  /** A WhatsApp number, template or account got worse (quality drop, restriction, rejection...). Plan 024. */
+  public async sendChannelHealthAlert(params: {
+    to: string[];
+    tenantName: string;
+    channelName: string | null;
+    lines: string[];
+  }): Promise<void> {
+    const tenantName = escapeHtml(params.tenantName);
+    const where = params.channelName ? ` on <strong>${escapeHtml(params.channelName)}</strong>` : "";
+    const html = this.billingNoticeHtml("WhatsApp needs your attention", [
+      `Hi <strong>${tenantName}</strong>,`,
+      `Meta reported a problem${where}:`,
+      params.lines.map((line) => `&bull; ${escapeHtml(line)}`).join("<br />"),
+      "Open Channels in the app to see the current quality, status and history. A lower quality rating " +
+        "can reduce how many people you can message each day, so pause large campaigns on this number until it recovers.",
+    ]);
+    await this.sendEmail({
+      to: params.to,
+      subject: "WhatsApp number or template needs attention",
+      html,
+    });
+  }
+
   public async sendPasswordResetEmail(params: {
     to: string;
     userName: string;

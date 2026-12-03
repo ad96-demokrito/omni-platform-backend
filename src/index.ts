@@ -63,6 +63,13 @@ import { resumeBotAfterHandoffTimeout } from "./modules/conversations/conversati
 import { sendOutboundMessage } from "./modules/messages/messages.service";
 import { assertBillingConfig } from "./modules/billing/config";
 import { planLifecycleMode, processPlanLifecycle } from "./modules/billing/plan-lifecycle.service";
+import { healthRouter } from "./modules/whatsapp-health/health.routes";
+import { platformChannelHealthRouter } from "./modules/platform-governance/platform-channel-health.routes";
+import {
+  healthReconcileEnabled,
+  healthReconcileIntervalMs,
+  reconcileAllHealth,
+} from "./modules/whatsapp-health/health-reconcile";
 import { retryInvoiceEmails } from "./modules/billing/invoice-delivery.service";
 import { retrySupersededCancellations } from "./modules/billing/subscription.service";
 
@@ -118,6 +125,7 @@ app.use(
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
 
 app.use("/api/auth", authRouter);
+app.use("/api/channels", healthRouter); // GET /api/channels/health, /api/channels/:id/health/events (before :id routes)
 app.use("/api/channels", channelsRouter);
 app.use("/api/channels", linksRouter); // adds GET /api/channels/:channelId/deep-link
 app.use("/api/contacts", contactsRouter);
@@ -153,6 +161,7 @@ app.use("/api/platform/plans", platformPlansRouter);
 app.use("/api/platform/subscriptions", platformSubscriptionsRouter);
 app.use("/api/platform/payments", platformPaymentsRouter);
 app.use("/api/platform/support", platformSupportRouter);
+app.use("/api/platform/channel-health", platformChannelHealthRouter);
 
 // Tenant Helpdesk & Support Tickets
 app.use("/api/support/tickets", supportTicketRouter);
@@ -309,6 +318,36 @@ if (planLifecycleMode() !== "off") {
   planLifecycleLog.info(`plan lifecycle mode=${planLifecycleMode()}, every ${PLAN_LIFECYCLE_INTERVAL_MS}ms`);
   setTimeout(runPlanLifecycle, 60_000); // first pass shortly after boot
   setInterval(runPlanLifecycle, PLAN_LIFECYCLE_INTERVAL_MS);
+}
+
+/**
+ * WhatsApp number and template health (plan/024): webhooks keep it current; this pass is the safety net for events
+ * Meta never delivered. WA_HEALTH_RECONCILE_MODE=off disables it. A Redis lock keeps several API instances from
+ * running it at the same time.
+ */
+const healthReconcileLog = logger.child({ module: "whatsapp-health-reconcile" });
+if (healthReconcileEnabled()) {
+  let healthPassRunning = false;
+  const runHealthReconcile = async () => {
+    if (healthPassRunning) return;
+    healthPassRunning = true;
+    try {
+      const result = await reconcileAllHealth();
+      if (result) {
+        healthReconcileLog.info(
+          `channels=${result.channels} failedChannels=${result.failedChannels} wabas=${result.wabas} ` +
+            `failedWabas=${result.failedWabas} changes=${result.changes}`
+        );
+      }
+    } catch (err) {
+      healthReconcileLog.error("health reconcile pass failed", err);
+    } finally {
+      healthPassRunning = false;
+    }
+  };
+  healthReconcileLog.info(`health reconcile every ${healthReconcileIntervalMs()}ms`);
+  setTimeout(runHealthReconcile, 2 * 60_000); // first pass shortly after boot, once the app is serving
+  setInterval(runHealthReconcile, healthReconcileIntervalMs());
 }
 
 /**

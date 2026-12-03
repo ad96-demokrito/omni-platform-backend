@@ -81,6 +81,26 @@
     {
       "key": "metaDeletionCode",
       "value": ""
+    },
+    {
+      "key": "whatsappWabaId",
+      "value": "WABA_ID_OF_THE_CHANNEL",
+      "type": "string"
+    },
+    {
+      "key": "whatsappDisplayDigits",
+      "value": "15550100001",
+      "type": "string"
+    },
+    {
+      "key": "healthTemplateName",
+      "value": "qa_health_template",
+      "type": "string"
+    },
+    {
+      "key": "platformSupportToken",
+      "value": "",
+      "type": "string"
     }
   ],
   "item": [
@@ -4081,6 +4101,517 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Found', () => pm.response.code === 200 && pm.response.json().status === 'completed');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "20. WhatsApp number & template health (plan 024)",
+      "description": "Number status/quality and template quality tracking. Set whatsappChannelId, whatsappWabaId (the WABA of that channel) and whatsappAppSecret (META_APP_SECRET of the target backend) first. The webhook requests are signed simulations of what Meta sends; payload shapes follow Meta's documentation and must be confirmed with a real account (qa/024).",
+      "item": [
+        {
+          "name": "Health summary (all numbers + template counts)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "health"
+              ]
+            },
+            "description": "Tenant API. Returns { channels: [...], templates: { total, byStatus, byQuality } } for the token's workspace only."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('has channels and template counts', () => Array.isArray(b.channels) && b.templates && typeof b.templates.total === 'number');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Health history of one number",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{whatsappChannelId}}/health/events?limit=20&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{whatsappChannelId}}",
+                "health",
+                "events"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Newest first. limit is capped at 100 and a non-numeric limit falls back to 20. Another workspace's channel id returns 404."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('events array with limit/offset', () => Array.isArray(b.events) && b.limit === 20 && b.offset === 0);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: phone_number_quality_update (DOWNGRADE)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Records a quality event and the new tier, then re-reads the rating from Meta in the background (the payload carries the event, not the rating). Send it twice: the second delivery adds no history row.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"phone_number_quality_update\",\n          \"value\": {\n            \"display_phone_number\": \"{{whatsappDisplayDigits}}\",\n            \"event\": \"DOWNGRADE\",\n            \"current_limit\": \"TIER_1K\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: phone_number_name_update (REJECTED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Records the display-name decision and refreshes the number from Meta.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"phone_number_name_update\",\n          \"value\": {\n            \"display_phone_number\": \"{{whatsappDisplayDigits}}\",\n            \"decision\": \"REJECTED\",\n            \"requested_verified_name\": \"New Name\",\n            \"rejection_reason\": \"NAME_NOT_ALLOWED\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: account_update (DISABLED_UPDATE)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Account-level problem: stored as an account event and alerted (email + bell).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"account_update\",\n          \"value\": {\n            \"event\": \"DISABLED_UPDATE\",\n            \"ban_info\": {\n              \"waba_ban_state\": \"SCHEDULE_FOR_DISABLE\"\n            }\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: account_alerts (CRITICAL)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "A CRITICAL alert that is not RESOLVED is treated as worse and alerts the workspace.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"account_alerts\",\n          \"value\": {\n            \"entity_type\": \"WABA\",\n            \"entity_id\": \"{{whatsappWabaId}}\",\n            \"alert_severity\": \"CRITICAL\",\n            \"alert_status\": \"ACTIVE\",\n            \"alert_type\": \"ACCOUNT_RESTRICTION\",\n            \"alert_description\": \"Sample alert from Postman\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: message_template_quality_update (GREEN to RED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Stores the template quality score and alerts through the template:health realtime event.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"message_template_quality_update\",\n          \"value\": {\n            \"message_template_id\": 1,\n            \"message_template_name\": \"{{healthTemplateName}}\",\n            \"message_template_language\": \"en\",\n            \"previous_quality_score\": \"GREEN\",\n            \"new_quality_score\": \"RED\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: template_category_update (UTILITY to MARKETING)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Stores the new category and the previous one; a move to MARKETING counts as worse.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"template_category_update\",\n          \"value\": {\n            \"message_template_id\": 1,\n            \"message_template_name\": \"{{healthTemplateName}}\",\n            \"message_template_language\": \"en\",\n            \"previous_category\": \"UTILITY\",\n            \"new_category\": \"MARKETING\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: message_template_status_update (REJECTED with reason)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Existing field, now also persisted (status + rejection reason) next to the audit entry and the template:status toast.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"message_template_status_update\",\n          \"value\": {\n            \"event\": \"REJECTED\",\n            \"message_template_id\": 1,\n            \"message_template_name\": \"{{healthTemplateName}}\",\n            \"message_template_language\": \"en\",\n            \"reason\": \"INCORRECT_CATEGORY\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: channel health overview (needs attention)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformSupportToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/channel-health?attention=true&limit=25&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "channel-health"
+              ],
+              "query": [
+                {
+                  "key": "attention",
+                  "value": "true"
+                },
+                {
+                  "key": "limit",
+                  "value": "25"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Platform staff (super_admin, support_agent, platform_dev). Cross-tenant; phone numbers are masked to the last 4 digits. A tenant token gets 401 and platform_tester gets 403. Put a platform staff token in platformSupportToken."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('summary + items', () => b.summary && Array.isArray(b.items));",
+                  "pm.test('phones are masked', () => b.items.every(i => i.phoneLast4 === null || /^[0-9]{1,4}$/.test(i.phoneLast4)));"
                 ]
               }
             }
