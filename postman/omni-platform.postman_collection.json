@@ -884,6 +884,73 @@
           "response": []
         },
         {
+          "name": "Mark Webchat Conversation Read (visitor sees blue ticks)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "read"
+              ]
+            },
+            "description": "Roles owner/admin/agent (viewer gets 403). Webchat conversations: the visitor's messages become read and the widget shows blue double ticks; returns {updated: n}. Other channels: 204 with no body. 404 for another workspace's conversation, 400 for a malformed id."
+          },
+          "response": []
+        },
+        {
+          "name": "Webchat Visitor Receipt (agent sees double ticks)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{visitorToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"read\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/webchat/receipts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "webchat",
+                "receipts"
+              ]
+            },
+            "description": "Called by the website widget with the visitor token from POST /api/webchat/init (set {{visitorToken}}). status must be \"delivered\" or \"read\" (400 otherwise); only the visitor's own conversation is touched, and a status never moves backwards. Returns {updated: n}. 401 without a visitor token."
+          },
+          "response": []
+        },
+        {
           "name": "Get Auto-assign Setting",
           "request": {
             "method": "GET",

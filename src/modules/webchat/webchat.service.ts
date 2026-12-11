@@ -279,7 +279,7 @@ export async function createWebchatWidget(
     // 1. Create Channel row with type 'webchat'
     const channelRes = await client.query(
       `INSERT INTO channels (tenant_id, type, display_name, default_flow_id, status, credentials)
-       VALUES ($1, 'webchat', $2, $3, 'connected', '{}')
+       VALUES ($1, 'webchat', $2, $3, 'active', '{}')
        RETURNING *`,
       [tenantId, params.displayName || "Website Live Chat", params.defaultFlowId || null]
     );
@@ -691,6 +691,8 @@ export async function sendVisitorMessage(params: {
     },
     sentAt: new Date(),
     providerMessageId,
+    // It reached the team's platform; "read" follows when an agent opens the conversation.
+    initialStatus: "delivered",
   });
 
   // Trigger visual flow builder state machine or AI Copilot for this conversation

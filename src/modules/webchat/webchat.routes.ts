@@ -10,7 +10,11 @@ import { classifyUpload, MEDIA_MAX_BYTES } from "../../utils/media-types";
 import { isSafeMediaKey, signedMediaUrl } from "../media/media.service";
 import { getVisitorHandoffState } from "../conversations/conversations.service";
 import { isAgentTyping } from "../conversations/agent-typing";
-import { getMessagesFingerprint, listMessages } from "../messages/messages.service";
+import {
+  getMessagesFingerprint,
+  listMessages,
+  markConversationMessagesStatus,
+} from "../messages/messages.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import {
   listWebchatWidgets,
@@ -276,6 +280,33 @@ webchatRouter.post(
 );
 
 /**
+ * POST /api/webchat/receipts
+ * The widget reports that it received ("delivered") or is showing ("read") the agent's and bot's messages, so the
+ * agent's Inbox can show double ticks. Only the visitor's own conversation (from the token) is ever touched.
+ */
+webchatRouter.post(
+  "/receipts",
+  rateLimitByIp("webchat-receipts", 120, 60),
+  requireVisitorAuth,
+  requireLiveVisitorSession,
+  asyncHandler(async (req: VisitorRequest, res: Response) => {
+    const visitor = req.visitor!;
+    const status = (req.body || {}).status;
+    if (status !== "delivered" && status !== "read") {
+      return res.status(400).json({ error: "status must be 'delivered' or 'read'" });
+    }
+
+    const updated = await markConversationMessagesStatus({
+      tenantId: visitor.tenantId,
+      conversationId: visitor.conversationId,
+      direction: "outbound",
+      status,
+    });
+    res.json({ updated });
+  })
+);
+
+/**
  * POST /api/webchat/upload
  * Securely upload image, document, or audio attachment for visitor chat.
  */
@@ -400,6 +431,8 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
     pollTimer: null,
     pollDelay: 0,
     pollInFlight: false,
+    receiptPending: false,
+    receiptRetryAt: 0,
     fingerprint: null,
     messagesLoaded: false,
     sessionPromise: null,
@@ -711,6 +744,13 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
       margin-top: 2px;
       padding: 0 4px;
     }
+    .omni-ticks {
+      display: inline-flex;
+      vertical-align: middle;
+      margin-left: 3px;
+      color: var(--omni-subtext);
+    }
+    .omni-ticks-read { color: #0ea5e9; }
     .omni-lead-card {
       background: #ffffff;
       border: 1px solid var(--omni-border);
@@ -976,6 +1016,7 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
       setTimeout(function() { chatInput.focus(); }, 100);
       scrollToBottom();
       openSession();
+      reportReceipts();
     } else {
       chatWindow.classList.remove('open');
       // Closed: back to the slow poll (only the unread badge needs it).
@@ -1247,6 +1288,46 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
   // The server fills "[Image]" / "[Document: x]" as text when a file has no caption; it is not for display.
   var MEDIA_PLACEHOLDER_TEXT = /^\\[(Image|Video|Audio|Sticker|Document)(: [^\\]]*)?\\]$/;
 
+  // Ticks under the visitor's own messages: one = sent, two = delivered to the team, blue two = an agent read it.
+  var TICK_SINGLE = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+  var TICK_DOUBLE = '<path d="M2 12.5l4.5 4.5L15 8"/><path d="M10 15.5l1.5 1.5L21 7.5"/>';
+  function tickIcon(status) {
+    var level = status === 'read' ? 'read' : (status === 'delivered' ? 'delivered' : 'sent');
+    var span = document.createElement('span');
+    span.className = 'omni-ticks omni-ticks-' + level;
+    span.title = level === 'read' ? 'Read' : (level === 'delivered' ? 'Delivered' : 'Sent');
+    span.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' + (level === 'sent' ? TICK_SINGLE : TICK_DOUBLE) + '</svg>';
+    return span;
+  }
+
+  // Tell the server the agent's messages arrived ("delivered") and are on screen ("read"), so the agent's Inbox can
+  // show double ticks. Statuses only move forward, and the local copy is updated at once, so each is sent once.
+  function reportReceipts() {
+    if (!state.token || state.receiptPending || Date.now() < state.receiptRetryAt) return;
+    var outbound = state.messages.filter(function(m) { return m.direction === 'outbound' && m.status !== 'failed'; });
+    var onScreen = state.isOpen && !document.hidden;
+    var wanted = '';
+    if (onScreen && outbound.some(function(m) { return m.status !== 'read'; })) wanted = 'read';
+    else if (outbound.some(function(m) { return m.status === 'sent' || !m.status; })) wanted = 'delivered';
+    if (!wanted) return;
+
+    state.receiptPending = true;
+    apiFetch('/api/webchat/receipts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: wanted })
+    }).then(function() {
+      outbound.forEach(function(m) {
+        if (wanted === 'read' || m.status === 'sent' || !m.status) m.status = wanted;
+      });
+    }).catch(function() {
+      // Cosmetic: try again in a while rather than on every poll.
+      state.receiptRetryAt = Date.now() + 30000;
+    }).then(function() {
+      state.receiptPending = false;
+    });
+  }
+
   function renderMessages(msgs) {
     if (!Array.isArray(msgs)) return;
     state.messages = msgs;
@@ -1283,6 +1364,7 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
       time.className = 'omni-time';
       var d = msg.createdAt || msg.created_at || msg.sent_at ? new Date(msg.createdAt || msg.created_at || msg.sent_at) : new Date();
       time.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      if (isInbound) time.appendChild(tickIcon(msg.status));
 
       // Name the person answering, so the visitor can tell an agent from the bot.
       if (!isInbound && msg.senderType === 'agent' && state.agentFirstName) {
@@ -1543,6 +1625,7 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
           }
           state.messagesLoaded = true;
         }
+        reportReceipts();
         // Something is happening: stay quick. Nothing is: back off.
         state.pollDelay = (changed || data.agentTyping)
           ? basePollDelay()

@@ -19,7 +19,11 @@ import {
   updateConversationStatus,
   resumeBotForConversation,
 } from "./conversations.service";
-import { listMessages, sendOutboundMessage } from "../messages/messages.service";
+import {
+  listMessages,
+  markConversationMessagesStatus,
+  sendOutboundMessage,
+} from "../messages/messages.service";
 import { v4 as uuidv4 } from "uuid";
 import { deleteMedia, uploadMedia } from "../../db/object-storage";
 import { logger } from "../../utils/logger";
@@ -122,6 +126,30 @@ conversationsRouter.post(
     }
     await setAgentTyping(tenantId, conversationId, req.body?.isTyping === true);
     res.json({ success: true });
+  })
+);
+
+/**
+ * An agent opened the conversation: the visitor's messages become "read" (blue double tick in the widget). Webchat
+ * only; for other channels this does nothing (their read receipts come from the provider).
+ */
+conversationsRouter.post(
+  "/:id/read",
+  canWorkConversations,
+  rateLimitByIp("conversation-read", 300, 60),
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const tenantId = req.auth!.tenantId;
+    const conversation = await getConversation(tenantId, conversationIdOf(req));
+    if (!conversation) return res.status(404).json({ error: "Conversation not found" });
+    if (conversation.channelType !== "webchat") return res.status(204).end();
+
+    const updated = await markConversationMessagesStatus({
+      tenantId,
+      conversationId: conversation.id,
+      direction: "inbound",
+      status: "read",
+    });
+    res.json({ updated });
   })
 );
 

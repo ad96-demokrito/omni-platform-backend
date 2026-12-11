@@ -232,8 +232,10 @@ export async function recordInboundMessage(params: {
   content: Record<string, any>;
   sentAt: Date;
   providerMessageId?: string;
+  /** Status to store with the message; omitted, an inbound message shows as "received". */
+  initialStatus?: "delivered";
 }): Promise<{ message: Message; isDuplicate: boolean }> {
-  const { tenantId, conversationId, type, content, sentAt, providerMessageId } = params;
+  const { tenantId, conversationId, type, content, sentAt, providerMessageId, initialStatus } = params;
   const collection = await getMessagesCollection();
 
   // Deduplication check: if this provider message was already stored, return the existing message
@@ -254,6 +256,7 @@ export async function recordInboundMessage(params: {
     senderUserId: null,
     sentAt,
     providerMessageId,
+    ...(initialStatus ? { latestStatus: initialStatus, latestStatusAt: sentAt } : {}),
   };
   try {
     await collection.insertOne(doc);
@@ -517,7 +520,7 @@ export async function sendOutboundMessage(params: {
  */
 export async function getMessagesFingerprint(tenantId: string, conversationId: string): Promise<string> {
   const collection = await getMessagesCollection();
-  const [count, newest] = await Promise.all([
+  const [count, newest, newestStatus] = await Promise.all([
     collection.countDocuments({ tenantId, conversationId }),
     collection
       .find({ tenantId, conversationId })
@@ -525,9 +528,80 @@ export async function getMessagesFingerprint(tenantId: string, conversationId: s
       .sort({ sentAt: -1 })
       .limit(1)
       .toArray(),
+    // A delivered/read tick changes no message, only its status: without this the widget would keep being told
+    // "unchanged" and never redraw the tick.
+    collection
+      .find({ tenantId, conversationId, latestStatusAt: { $exists: true } })
+      .project<{ latestStatusAt?: Date | string }>({ latestStatusAt: 1, _id: 0 })
+      .sort({ latestStatusAt: -1 })
+      .limit(1)
+      .toArray(),
   ]);
   const last = newest[0];
-  return `${count}:${last?.id ?? ""}:${last?.sentAt ? new Date(last.sentAt).getTime() : 0}`;
+  const lastStatusAt = newestStatus[0]?.latestStatusAt;
+  return [
+    count,
+    last?.id ?? "",
+    last?.sentAt ? new Date(last.sentAt).getTime() : 0,
+    lastStatusAt ? new Date(lastStatusAt).getTime() : 0,
+  ].join(":");
+}
+
+type TickStatus = "delivered" | "read";
+
+/** Receipts only move forward: sent -> delivered -> read. "failed" and anything not listed are never overwritten. */
+const STATUSES_BELOW: Record<TickStatus, Array<"sent" | "delivered">> = {
+  delivered: ["sent"],
+  read: ["sent", "delivered"],
+};
+
+/** Most messages updated by one receipt, so a long history cannot turn a single request into a flood of events. */
+const RECEIPT_BATCH_LIMIT = 200;
+
+/**
+ * Marks one side of a webchat conversation as delivered/read ("outbound" = agent and bot messages the visitor has
+ * received, "inbound" = visitor messages an agent has opened). Webchat has no provider webhook like WhatsApp, so the
+ * widget and the inbox report these themselves. Never moves a status backwards. Returns how many messages changed.
+ */
+export async function markConversationMessagesStatus(params: {
+  tenantId: string;
+  conversationId: string;
+  direction: "inbound" | "outbound";
+  status: TickStatus;
+}): Promise<number> {
+  const { tenantId, conversationId, direction, status } = params;
+  const collection = await getMessagesCollection();
+
+  const pending = await collection
+    .find({
+      tenantId,
+      conversationId,
+      direction,
+      // A message with no stored status counts as "sent" (outbound) or "received" (inbound).
+      $or: [{ latestStatus: { $exists: false } }, { latestStatus: { $in: STATUSES_BELOW[status] } }],
+    })
+    .project<{ id: string }>({ id: 1, _id: 0 })
+    .sort({ sentAt: -1 })
+    .limit(RECEIPT_BATCH_LIMIT)
+    .toArray();
+  if (pending.length === 0) return 0;
+
+  const ids = pending.map((doc) => doc.id);
+  const timestamp = new Date();
+  await collection.updateMany(
+    { tenantId, conversationId, id: { $in: ids } },
+    { $set: { latestStatus: status, latestStatusAt: timestamp } }
+  );
+
+  for (const id of ids) {
+    emitRealtimeEvent(
+      tenantId,
+      "message:status",
+      { id, messageId: id, status, timestamp: timestamp.toISOString() },
+      { conversationId }
+    ).catch(() => {});
+  }
+  return ids.length;
 }
 
 export async function listMessages(tenantId: string, conversationId: string): Promise<Message[]> {
