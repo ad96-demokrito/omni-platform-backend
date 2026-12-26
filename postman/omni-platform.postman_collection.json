@@ -101,6 +101,10 @@
       "key": "platformSupportToken",
       "value": "",
       "type": "string"
+    },
+    {
+      "key": "flowVersion",
+      "value": "2"
     }
   ],
   "item": [
@@ -1494,7 +1498,7 @@
           ]
         },
         {
-          "name": "Update Flow Definition (draft only)",
+          "name": "Save Flow Draft (live flow is not changed)",
           "request": {
             "method": "PUT",
             "header": [
@@ -1518,7 +1522,7 @@
                 "{{flowId}}"
               ]
             },
-            "description": "",
+            "description": "Plan 028: saves the DRAFT (draft_definition). The live definition only changes on Publish. Optional body field expectedUpdatedAt (the flow's updated_at) returns 409 FLOW_CONFLICT if someone saved since.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"definition\": {\n    \"entryNodeId\": \"n1\",\n    \"nodes\": [\n      {\n        \"id\": \"n1\",\n        \"type\": \"message\",\n        \"text\": \"Hi! Welcome (edited via Postman).\",\n        \"next\": \"n2\"\n      },\n      {\n        \"id\": \"n2\",\n        \"type\": \"end\"\n      }\n    ]\n  }\n}"
@@ -1543,6 +1547,10 @@
             "method": "POST",
             "header": [
               {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
                 "key": "Authorization",
                 "value": "Bearer {{token}}"
               }
@@ -1559,7 +1567,172 @@
                 "publish"
               ]
             },
-            "description": ""
+            "description": "Plan 028: makes the draft live as the next version and stores a snapshot. Optional note (max 500 chars). 400 NOTHING_TO_PUBLISH when a published flow has no draft changes.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"Postman publish\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Discard Flow Draft",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/draft",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "draft"
+              ]
+            },
+            "description": "Plan 028: drops unpublished edits of a published flow. 400 NO_DRAFT when there is nothing to discard."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Flow Versions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/versions?limit=20&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "versions"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Plan 028: published versions, newest first, without definitions. limit max 50."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Flow Version",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/versions/{{flowVersion}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "versions",
+                "{{flowVersion}}"
+              ]
+            },
+            "description": "Plan 028: one version including its definition. Set the collection variable flowVersion first (for example 2)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Restore Flow Version as Draft",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/versions/{{flowVersion}}/restore",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "versions",
+                "{{flowVersion}}",
+                "restore"
+              ]
+            },
+            "description": "Plan 028: copies that version into the draft. The live flow is unchanged until Publish."
           },
           "response": [],
           "event": [
