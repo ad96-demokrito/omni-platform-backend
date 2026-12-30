@@ -14,11 +14,20 @@
       "value": ""
     },
     {
+      "key": "platformToken",
+      "value": "",
+      "description": "Token from POST /api/platform/auth/login (platform staff, not a workspace user)"
+    },
+    {
       "key": "tenantId",
       "value": ""
     },
     {
       "key": "userId",
+      "value": ""
+    },
+    {
+      "key": "resetToken",
       "value": ""
     },
     {
@@ -64,6 +73,38 @@
     {
       "key": "embeddedSignupChannelId",
       "value": ""
+    },
+    {
+      "key": "metaSignedRequest",
+      "value": ""
+    },
+    {
+      "key": "metaDeletionCode",
+      "value": ""
+    },
+    {
+      "key": "whatsappWabaId",
+      "value": "WABA_ID_OF_THE_CHANNEL",
+      "type": "string"
+    },
+    {
+      "key": "whatsappDisplayDigits",
+      "value": "15550100001",
+      "type": "string"
+    },
+    {
+      "key": "healthTemplateName",
+      "value": "qa_health_template",
+      "type": "string"
+    },
+    {
+      "key": "platformSupportToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "flowVersion",
+      "value": "2"
     }
   ],
   "item": [
@@ -162,6 +203,94 @@
               }
             }
           ]
+        },
+        {
+          "name": "Forgot Password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/forgot-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "forgot-password"
+              ]
+            },
+            "description": "Always returns 200 with the same message whether or not the account exists. Rate limited: 5 per IP and 3 per email every 15 minutes (429 after that). Without SMTP configured, the reset link is printed in the backend log.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"postman-test@example.com\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Validate Reset Token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/reset-password/validate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "reset-password",
+                "validate"
+              ]
+            },
+            "description": "Set the resetToken collection variable to the token from the emailed link (?token=...). Returns 200 { valid: true } or 400 when invalid, used or expired.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{resetToken}}\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reset Password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/reset-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "reset-password"
+              ]
+            },
+            "description": "Sets a new password (min 8 characters). The link can only be used once, and all existing sessions are logged out. Returns 400 for an invalid or expired token.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"password\": \"newSecret123\"\n}"
+            }
+          },
+          "response": []
         }
       ]
     },
@@ -280,6 +409,42 @@
               ]
             },
             "description": ""
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Disconnect Channel (keeps history)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{disconnectChannelId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{disconnectChannelId}}"
+              ]
+            },
+            "description": "Owner/admin only. WhatsApp and Telegram channels are kept with status \"disconnected\" (token removed, default flow unlinked, Meta webhooks unsubscribed for WhatsApp); their contacts, conversations and campaigns stay. Sending through it returns 409 CHANNEL_DISCONNECTED. Calling it twice is safe. Other channel types are deleted. 404 for another tenant's channel id. Uses its own variable disconnectChannelId (set it to a throwaway channel) so a collection run does not disconnect the channel the other requests use."
           },
           "response": [],
           "event": [
@@ -524,6 +689,59 @@
       "description": "Run folder 3 (Webhooks) first — contacts are created from inbound messages, not directly via the API.",
       "item": [
         {
+          "name": "Export Contacts (CSV)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contacts/export",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contacts",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "channelId",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "tag",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "All contacts (or the filtered list) as a CSV with the importer's columns: Name, Phone (+E.164), Email, custom fields, Tags. Workspace owner/admin by LOGIN only (an API key gets 403); agents and viewers get 403. Rate limited (CONTACT_EXPORT_PER_HOUR, default 5, answers 429) and capped (CONTACT_EXPORT_MAX_ROWS, default 200000, answers 400 EXPORT_TOO_LARGE). Audited; an admin's export emails the owner."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "List Contacts",
           "request": {
             "method": "GET",
@@ -559,6 +777,50 @@
               }
             }
           ]
+        },
+        {
+          "name": "Set Contact Opt-in / Opt-out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contacts/{{contactId}}/opt-in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contacts",
+                "{{contactId}}",
+                "opt-in"
+              ]
+            },
+            "description": "Records or withdraws WhatsApp messaging consent. status: opted_in | opted_out. Opted-out contacts are skipped by campaigns.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"opted_in\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Updated', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -566,6 +828,190 @@
       "name": "5. Conversations",
       "description": "Run folder 3 (Webhooks) first.",
       "item": [
+        {
+          "name": "Conversation Counts (sidebar badge)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "summary"
+              ]
+            },
+            "description": "Returns { pending, unassigned, mine, waitingForMe } for non-closed conversations of the caller's workspace. waitingForMe = pending chats assigned to the caller, or unassigned with no team or one of the caller's teams."
+          },
+          "response": []
+        },
+        {
+          "name": "Agent Typing (webchat visitors see it)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isTyping\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/typing",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "typing"
+              ]
+            },
+            "description": "Roles owner/admin/agent. The flag lapses on its own after about 6 seconds, so re-send while typing. 404 for another workspace's conversation."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark Webchat Conversation Read (visitor sees blue ticks)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "read"
+              ]
+            },
+            "description": "Roles owner/admin/agent (viewer gets 403). Webchat conversations: the visitor's messages become read and the widget shows blue double ticks; returns {updated: n}. Other channels: 204 with no body. 404 for another workspace's conversation, 400 for a malformed id."
+          },
+          "response": []
+        },
+        {
+          "name": "Webchat Visitor Receipt (agent sees double ticks)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{visitorToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"read\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/webchat/receipts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "webchat",
+                "receipts"
+              ]
+            },
+            "description": "Called by the website widget with the visitor token from POST /api/webchat/init (set {{visitorToken}}). status must be \"delivered\" or \"read\" (400 otherwise); only the visitor's own conversation is touched, and a status never moves backwards. Returns {updated: n}. 401 without a visitor token."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Auto-assign Setting",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/teams/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "teams",
+                "settings"
+              ]
+            },
+            "description": "{ autoAssignEnabled }: when true, a flow hand-off is assigned to the least busy active agent (the hand-off node's team, else all active agents)."
+          },
+          "response": []
+        },
+        {
+          "name": "Set Auto-assign Setting",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"autoAssignEnabled\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/teams/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "teams",
+                "settings"
+              ]
+            },
+            "description": "Owners and admins only (403 otherwise). 400 unless autoAssignEnabled is a boolean. Audited as tenant.auto_assign_changed."
+          },
+          "response": []
+        },
         {
           "name": "List Conversations",
           "request": {
@@ -729,6 +1175,276 @@
               }
             }
           ]
+        },
+        {
+          "name": "Unassign Conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/assign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "assign"
+              ]
+            },
+            "description": "Owner/admin/agent only. agentUserId: null unassigns. The assignee must be an active owner/admin/agent of the same workspace.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agentUserId\": null\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.code === 204);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Claim Conversation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/claim",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "claim"
+              ]
+            },
+            "description": "Take an unassigned case for yourself (a pending case becomes open). 409 if another agent holds it or the case is closed."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204 or 409', () => [204, 409].includes(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Assign Conversation to Team",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/team",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "team"
+              ]
+            },
+            "description": "Owner/admin/agent only. teamId: null clears the team.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"teamId\": \"{{teamId}}\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.code === 204);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Close / Reopen Conversation",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "status"
+              ]
+            },
+            "description": "status: open | pending | closed. Closing stamps resolved_at; reopening (open/pending) clears it. Owner/admin/agent only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"closed\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.code === 204);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List My Open Conversations (filters)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations?status=open&assignedTo=me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "open",
+                  "description": "open | pending | closed"
+                },
+                {
+                  "key": "assignedTo",
+                  "value": "me",
+                  "description": "me | unassigned | <user id>"
+                },
+                {
+                  "key": "teamId",
+                  "value": "",
+                  "description": "<team id>",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Server-side inbox filters. Each conversation includes assignedAgentName, assignedTeamId and assignedTeamName."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Support Team",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/teams",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "teams"
+              ]
+            },
+            "description": "Owner/admin only. Other endpoints: GET /api/teams (any role), PATCH /api/teams/:id, DELETE /api/teams/:id, PUT /api/teams/:id/members { userIds: [...] }.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Support\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.code === 201);",
+                  "const data = pm.response.json();",
+                  "if (data.id) pm.collectionVariables.set('teamId', data.id);"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -782,7 +1498,7 @@
           ]
         },
         {
-          "name": "Update Flow Definition (draft only)",
+          "name": "Save Flow Draft (live flow is not changed)",
           "request": {
             "method": "PUT",
             "header": [
@@ -806,7 +1522,7 @@
                 "{{flowId}}"
               ]
             },
-            "description": "",
+            "description": "Plan 028: saves the DRAFT (draft_definition). The live definition only changes on Publish. Optional body field expectedUpdatedAt (the flow's updated_at) returns 409 FLOW_CONFLICT if someone saved since.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"definition\": {\n    \"entryNodeId\": \"n1\",\n    \"nodes\": [\n      {\n        \"id\": \"n1\",\n        \"type\": \"message\",\n        \"text\": \"Hi! Welcome (edited via Postman).\",\n        \"next\": \"n2\"\n      },\n      {\n        \"id\": \"n2\",\n        \"type\": \"end\"\n      }\n    ]\n  }\n}"
@@ -831,6 +1547,10 @@
             "method": "POST",
             "header": [
               {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
                 "key": "Authorization",
                 "value": "Bearer {{token}}"
               }
@@ -847,7 +1567,172 @@
                 "publish"
               ]
             },
-            "description": ""
+            "description": "Plan 028: makes the draft live as the next version and stores a snapshot. Optional note (max 500 chars). 400 NOTHING_TO_PUBLISH when a published flow has no draft changes.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"Postman publish\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Discard Flow Draft",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/draft",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "draft"
+              ]
+            },
+            "description": "Plan 028: drops unpublished edits of a published flow. 400 NO_DRAFT when there is nothing to discard."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Flow Versions",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/versions?limit=20&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "versions"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Plan 028: published versions, newest first, without definitions. limit max 50."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Flow Version",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/versions/{{flowVersion}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "versions",
+                "{{flowVersion}}"
+              ]
+            },
+            "description": "Plan 028: one version including its definition. Set the collection variable flowVersion first (for example 2)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Restore Flow Version as Draft",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows/{{flowId}}/versions/{{flowVersion}}/restore",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows",
+                "{{flowId}}",
+                "versions",
+                "{{flowVersion}}",
+                "restore"
+              ]
+            },
+            "description": "Plan 028: copies that version into the draft. The live flow is unchanged until Publish."
           },
           "response": [],
           "event": [
@@ -1303,6 +2188,80 @@
               }
             }
           ]
+        },
+        {
+          "name": "Export Campaign Responses (Excel)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/export",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "export"
+              ]
+            },
+            "description": "Owner/admin only. Returns an .xlsx file: one row per recipient with delivery status and one column per flow question / template-button answer. Only answers given after this feature was deployed are included."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);",
+                  "pm.test('Is xlsx', () => pm.response.headers.get('Content-Type').includes('spreadsheetml'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Campaign Consent Summary",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/consent",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "consent"
+              ]
+            },
+            "description": "Counts of recipients that are opted in, have no recorded permission, or opted out."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Has counts', () => { const j = pm.response.json(); pm.expect(j).to.have.all.keys('optedIn','unknown','optedOut'); });"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -1407,7 +2366,7 @@
                 "callback"
               ]
             },
-            "description": "",
+            "description": "Owner/admin only. Answers 409 when the WhatsApp number or Business Account is already connected in another workspace (nothing is registered or subscribed), 400 with a Diagnosis line when Meta refuses the webhook subscription, 429 when the weekly onboarding capacity is used up. Reconnecting a number this workspace disconnected revives that channel. Needs a real one-time code from Meta, so the fake code below only exercises validation.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"code\": \"fake-auth-code\",\n  \"wabaId\": \"waba_postman_test\",\n  \"phoneNumberId\": \"phone_postman_test\",\n  \"displayName\": \"Postman Embedded Signup Test\"\n}"
@@ -1514,6 +2473,133 @@
               }
             }
           ]
+        },
+        {
+          "name": "Create Carousel Template",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{embeddedSignupChannelId}}/templates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{embeddedSignupChannelId}}",
+                "templates"
+              ]
+            },
+            "description": "Media-card carousel (MARKETING only): body + 2-10 cards, each with an IMAGE/VIDEO header, optional body and 1-2 buttons (QUICK_REPLY/URL/PHONE_NUMBER). All cards must share the same structure. mediaStorageKey values come from POST /api/media/upload and must belong to your tenant (404 otherwise). Validation errors return 400 with code INVALID_CAROUSEL_TEMPLATE.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"postman_carousel_template\",\n  \"language\": \"en_US\",\n  \"category\": \"MARKETING\",\n  \"components\": [\n    {\n      \"type\": \"BODY\",\n      \"text\": \"This week's picks, just for you!\"\n    },\n    {\n      \"type\": \"CAROUSEL\",\n      \"cards\": [\n        {\n          \"components\": [\n            {\n              \"type\": \"HEADER\",\n              \"format\": \"IMAGE\",\n              \"mediaStorageKey\": \"{{tenantId}}/templates/card1.jpg\",\n              \"example\": {\n                \"header_handle\": [\n                  \"https://example.com/card1.jpg\"\n                ]\n              }\n            },\n            {\n              \"type\": \"BODY\",\n              \"text\": \"Item 1 — use code {{1}} at checkout\",\n              \"example\": {\n                \"body_text\": [\n                  [\n                    \"SAVE10\"\n                  ]\n                ]\n              }\n            },\n            {\n              \"type\": \"BUTTONS\",\n              \"buttons\": [\n                {\n                  \"type\": \"QUICK_REPLY\",\n                  \"text\": \"Buy now\"\n                },\n                {\n                  \"type\": \"URL\",\n                  \"text\": \"View item\",\n                  \"url\": \"https://shop.example.com/item/{{1}}\",\n                  \"example\": [\n                    \"https://shop.example.com/item/101\"\n                  ]\n                }\n              ]\n            }\n          ]\n        },\n        {\n          \"components\": [\n            {\n              \"type\": \"HEADER\",\n              \"format\": \"IMAGE\",\n              \"mediaStorageKey\": \"{{tenantId}}/templates/card2.jpg\",\n              \"example\": {\n                \"header_handle\": [\n                  \"https://example.com/card2.jpg\"\n                ]\n              }\n            },\n            {\n              \"type\": \"BODY\",\n              \"text\": \"Item 2 — use code {{1}} at checkout\",\n              \"example\": {\n                \"body_text\": [\n                  [\n                    \"SAVE10\"\n                  ]\n                ]\n              }\n            },\n            {\n              \"type\": \"BUTTONS\",\n              \"buttons\": [\n                {\n                  \"type\": \"QUICK_REPLY\",\n                  \"text\": \"Buy now\"\n                },\n                {\n                  \"type\": \"URL\",\n                  \"text\": \"View item\",\n                  \"url\": \"https://shop.example.com/item/{{1}}\",\n                  \"example\": [\n                    \"https://shop.example.com/item/102\"\n                  ]\n                }\n              ]\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.code === 201);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send Carousel Template (Inbox)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/template",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "template"
+              ]
+            },
+            "description": "Sends an APPROVED carousel template. carouselCards must have one entry per template card, in order: headerType, mediaStorageKey (or headerValue URL), bodyParams (values for the card body {{1}}..), and buttons ([{index, subType: quick_reply|url, param (url suffix) , text}]). Invalid cards return 400.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"templateName\": \"postman_carousel_template\",\n  \"templateLanguage\": \"en_US\",\n  \"templateParams\": {},\n  \"carouselCards\": [\n    {\n      \"headerType\": \"IMAGE\",\n      \"mediaStorageKey\": \"{{tenantId}}/templates/card1.jpg\",\n      \"bodyParams\": [\n        \"SAVE10\"\n      ],\n      \"buttons\": [\n        {\n          \"index\": 0,\n          \"subType\": \"quick_reply\",\n          \"text\": \"Buy now\"\n        },\n        {\n          \"index\": 1,\n          \"subType\": \"url\",\n          \"param\": \"101\"\n        }\n      ]\n    },\n    {\n      \"headerType\": \"IMAGE\",\n      \"mediaStorageKey\": \"{{tenantId}}/templates/card2.jpg\",\n      \"bodyParams\": [\n        \"SAVE10\"\n      ],\n      \"buttons\": [\n        {\n          \"index\": 0,\n          \"subType\": \"quick_reply\",\n          \"text\": \"Buy now\"\n        },\n        {\n          \"index\": 1,\n          \"subType\": \"url\",\n          \"param\": \"102\"\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.code === 201);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Template",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{embeddedSignupChannelId}}/templates/postman_test_template",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{embeddedSignupChannelId}}",
+                "templates",
+                "postman_test_template"
+              ]
+            },
+            "description": "Deletes every language version of a template by name (owner/admin). Meta blocks reusing the name for 30 days. Returns 204."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Deleted or Meta error', () => [204,400].includes(pm.response.code));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -1584,7 +2670,7 @@
                 "search?q=hello"
               ]
             },
-            "description": ""
+            "description": "Returns { messages: [{id, conversationId, text, direction, createdAt}], contacts: [{id, name, externalId, channelType, channelName}] }. Optional query params: type=all|messages|contacts (default all), limit=1-50 (default 20). Contacts match by name or phone number."
           },
           "response": [],
           "event": [
@@ -1605,6 +2691,86 @@
       "name": "13. Media",
       "description": "Requires object storage reachable (MinIO via docker-compose, or real S3) AND an object that actually exists at the given key — this collection has no way to create real WhatsApp/Telegram media via a mock, so this request is illustrative and will likely 404 unless you've received a real media message first.",
       "item": [
+        {
+          "name": "Send Media In Conversation (multipart)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "caption",
+                  "value": "Optional caption",
+                  "type": "text"
+                },
+                {
+                  "key": "type",
+                  "value": "",
+                  "description": "Optional: 'document' sends an image as a document, 'sticker' sends a WebP as a sticker. Otherwise detected from the file.",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/media",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "media"
+              ]
+            },
+            "description": "Roles owner/admin/agent. Allowed: JPG/PNG/WebP images (max 5 MB), MP4/3GP/MOV/WebM video (max 16 MB), AAC/M4A/MP3/AMR/OGG audio (max 16 MB), PDF/Office/TXT/CSV documents (max 50 MB). 400 UNSUPPORTED_MEDIA_TYPE for other types, 413 FILE_TOO_LARGE over a limit, 404 for another tenant's conversation. The response message carries a signed `mediaUrl` (fresh on every read) and `mediaStorageKey`."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Media File (signed link or token)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "description": "Not needed when the URL carries exp+sig (the signed `mediaUrl` from a message). A tenant or webchat-visitor token is otherwise required; ?token= works for <img>/<video> src."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/media/file?key={{tenantId}}/{{conversationId}}/example.jpg",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "media",
+                "file"
+              ],
+              "query": [
+                {
+                  "key": "key",
+                  "value": "{{tenantId}}/{{conversationId}}/example.jpg"
+                }
+              ]
+            },
+            "description": "401 without a signature or token, 403 for an invalid/expired signature, 404 for another tenant's (or another visitor conversation's) file. Supports Range requests (206). Only images, video and audio are served inline; every other type is sent as an attachment."
+          },
+          "response": []
+        },
         {
           "name": "Get Media Download URL",
           "request": {
@@ -1653,8 +2819,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -1662,8 +2834,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/products",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "products"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
             }
           },
           "event": [
@@ -1685,15 +2862,29 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/products?limit=20&page=1",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "products"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ],
               "query": [
-                { "key": "limit", "value": "20" },
-                { "key": "page", "value": "1" }
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
               ]
             }
           }
@@ -1703,12 +2894,22 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/products/sku/PROD-AUDIO-001",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "products", "sku", "PROD-AUDIO-001"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "sku",
+                "PROD-AUDIO-001"
+              ]
             }
           }
         }
@@ -1722,8 +2923,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -1731,8 +2938,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/orders",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
             }
           },
           "event": [
@@ -1754,12 +2966,21 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/orders/stats",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "stats"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "stats"
+              ]
             }
           }
         },
@@ -1768,15 +2989,29 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/orders?limit=20&page=1",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ],
               "query": [
-                { "key": "limit", "value": "20" },
-                { "key": "page", "value": "1" }
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
               ]
             }
           }
@@ -1786,8 +3021,14 @@
           "request": {
             "method": "PATCH",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -1795,8 +3036,15 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/orders/{{orderId}}/status",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "orders", "{{orderId}}", "status"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{orderId}}",
+                "status"
+              ]
             }
           }
         }
@@ -1810,8 +3058,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -1819,8 +3073,15 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/payments/razorpay/link",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "payments", "razorpay", "link"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "razorpay",
+                "link"
+              ]
             }
           }
         },
@@ -1829,8 +3090,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -1838,8 +3105,15 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/payments/stripe/session",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "payments", "stripe", "session"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "stripe",
+                "session"
+              ]
             }
           }
         },
@@ -1848,8 +3122,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" },
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -1857,8 +3137,14 @@
             },
             "url": {
               "raw": "{{baseUrl}}/api/payments/manual",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "payments", "manual"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "payments",
+                "manual"
+              ]
             }
           }
         }
@@ -1872,12 +3158,21 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/system/status",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "system", "status"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "system",
+                "status"
+              ]
             }
           }
         },
@@ -1886,13 +3181,27 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/system/logs?limit=50",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "system", "logs"],
-              "query": [{ "key": "limit", "value": "50" }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "system",
+                "logs"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
             }
           }
         },
@@ -1901,15 +3210,1652 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{token}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/api/system/errors?limit=50",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "system", "errors"],
-              "query": [{ "key": "limit", "value": "50" }]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "system",
+                "errors"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50"
+                }
+              ]
             }
           }
+        }
+      ]
+    },
+    {
+      "name": "18. Billing (plans, currency, tax, checkout, subscriptions)",
+      "description": "Plans are priced in the workspace's billing currency (India = INR via Razorpay + 18% GST, everywhere else = USD via Stripe). A paid plan only activates once the payment provider confirms the payment. A plan can renew automatically (autoRenew). See plan/017. Plan limits and gated features (PLAN_ENFORCEMENT=off|warn|enforce): when enforced, a request the plan does not allow answers HTTP 402 with code PLAN_LIMIT_REACHED (metric, limit, used) or FEATURE_NOT_IN_PLAN (feature). Invoices are GST tax invoices with a stored PDF (plan/018); PUT /api/billing/profile also takes stateCode (GST state, required to pay in INR).",
+      "item": [
+        {
+          "name": "Get Usage & Plans",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "usage"
+              ]
+            },
+            "description": "Usage vs limits, billingCountry/billingCurrency/currencyLocked, tax {ratePercent,label}, and availablePlans priced in the workspace's currency (priceAvailable=false means no price in that currency)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Billing Profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "profile"
+              ]
+            },
+            "description": "Billing country, currency, GSTIN, name and address (owner/admin)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Billing Profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "profile"
+              ]
+            },
+            "description": "country (ISO-2) decides the currency: IN -> INR, otherwise USD. Refused with 409 once the currency is locked by the first paid payment. taxId is validated as a GSTIN for India.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"country\": \"IN\",\n  \"taxId\": \"22AAAAA0000A1Z5\",\n  \"name\": \"Acme Pvt Ltd\",\n  \"address\": {\n    \"line1\": \"1 MG Road\",\n    \"city\": \"Pune\",\n    \"state\": \"MH\",\n    \"postalCode\": \"411001\"\n  }\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Start Checkout (buy a plan)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/checkout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "checkout"
+              ]
+            },
+            "description": "The server decides the price (workspace currency + GST for India) and the gateway (INR -> Razorpay, otherwise Stripe); the body only picks the plan, the cycle and whether it renews automatically (autoRenew: true = a subscription, charged every cycle until cancelled). Paid plans return checkoutUrl and a pending checkout: the plan does NOT change until the payment is confirmed. A free plan activates immediately (isFree + activated). Returns subtotal/taxAmount/taxRate/amount/autoRenew. 400 if the plan has no price in your currency, 409 if an auto-renewing plan is already live (cancel it first), 502/503 if the payment provider is unavailable.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"planId\": \"starter\",\n  \"billingCycle\": \"monthly\",\n  \"autoRenew\": true\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);",
+                  "pm.collectionVariables.set('checkoutSessionId', pm.response.json().sessionId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Checkout Status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/checkout/{{checkoutSessionId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "checkout",
+                "{{checkoutSessionId}}",
+                "status"
+              ]
+            },
+            "description": "Asks the payment provider whether the checkout was paid and activates the plan (idempotent, same path the webhook uses). status: pending | paid | failed | expired. Another workspace's checkout is a 404. sessionId is the provider session/subscription id (cs_... / plink_... / sub_...) or the checkout id."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Subscription",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/subscription",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "subscription"
+              ]
+            },
+            "description": "The workspace's auto-renewing subscription: status (active | past_due), price per renewal, next renewal date (currentPeriodEnd), cancelAtPeriodEnd, canManageCard. { subscription: null } when it has none."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cancel Renewal",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/subscription/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "subscription",
+                "cancel"
+              ]
+            },
+            "description": "Stops renewals at the provider (Razorpay cancel_at_cycle_end / Stripe cancel_at_period_end). The plan stays active until the period already paid for ends. Idempotent. 404 if there is no live subscription, 502 if the provider call fails (nothing changes locally).",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Card Portal (Stripe)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/subscription/portal",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "subscription",
+                "portal"
+              ]
+            },
+            "description": "URL of Stripe's hosted page for changing the card. 400 for workspaces that do not pay by card.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sandbox: Simulate Renewal",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/subscription/sandbox/renew",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "subscription",
+                "sandbox",
+                "renew"
+              ]
+            },
+            "description": "DEVELOPMENT ONLY (BILLING_SANDBOX=true): records the next automatic renewal of a sandbox subscription. 404 otherwise.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sandbox: Simulate Failed Renewal",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/subscription/sandbox/fail",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "subscription",
+                "sandbox",
+                "fail"
+              ]
+            },
+            "description": "DEVELOPMENT ONLY (BILLING_SANDBOX=true): marks a sandbox subscription past_due and sends the failed-renewal email. 404 otherwise.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Switch to a Free Plan",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/plan",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "plan"
+              ]
+            },
+            "description": "Only a FREE plan can be selected this way; any paid plan returns 403 (buy it through checkout).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"planId\": \"free\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: Enforcement Report",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/plans/enforcement-report",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "plans",
+                "enforcement-report"
+              ]
+            },
+            "description": "Super admin only. The current PLAN_ENFORCEMENT mode and, for this month, how many requests per workspace and reason were (warn) or would be blocked. Read it in warn mode before switching to enforce."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Download Invoice PDF",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/invoices/{{invoiceId}}/pdf",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "invoices",
+                "{{invoiceId}}",
+                "pdf"
+              ]
+            },
+            "description": "The tax invoice as a PDF (owner/admin). Another workspace's invoice, a malformed id and a free-plan record all answer 404."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: Download Invoice PDF",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/payments/{{invoiceId}}/invoice.pdf",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "payments",
+                "{{invoiceId}}",
+                "invoice.pdf"
+              ]
+            },
+            "description": "Platform staff (super_admin, support_agent). The same stored PDF."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: Resend Invoice Email",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/payments/{{invoiceId}}/resend-invoice",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "payments",
+                "{{invoiceId}}",
+                "resend-invoice"
+              ]
+            },
+            "description": "Emails the invoice to the workspace owner again. Returns { outcome: sent | failed | disabled | no_recipient | not_configured }. Honours INVOICE_EMAIL_ENABLED / INVOICE_PDF_ATTACH. Audited."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: Monthly GST Package",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/payments/export?month=2026-11&format=zip",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "payments",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-11"
+                },
+                {
+                  "key": "format",
+                  "value": "zip"
+                }
+              ]
+            },
+            "description": "super_admin or finance. A ZIP with the GST register, tax summary, gateway reconciliation and every invoice PDF of the month (India time). format=csv returns only the register. Rate limited (10 per 10 minutes) and audited."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Upgrade Quote",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/upgrade-quote?planId=pro&billingCycle=monthly",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "upgrade-quote"
+              ],
+              "query": [
+                {
+                  "key": "planId",
+                  "value": "pro"
+                },
+                {
+                  "key": "billingCycle",
+                  "value": "monthly"
+                }
+              ]
+            },
+            "description": "Preview of an upgrade: the new plan with GST (invoiceTotal), the credit for the unused time of the current plan (credit), what is payable now, or blocked (lower plan, or the credit is worth about the new price)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Credit Notes",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/credit-notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "credit-notes"
+              ]
+            },
+            "description": "The workspace's credit notes (refunds and upgrade credits)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Download Credit Note PDF",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/billing/credit-notes/{{creditNoteId}}/pdf",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "billing",
+                "credit-notes",
+                "{{creditNoteId}}",
+                "pdf"
+              ]
+            },
+            "description": "Another workspace's credit note answers 404."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: List Credit Notes",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/payments/credit-notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "payments",
+                "credit-notes"
+              ]
+            },
+            "description": "Any platform role that may read payments (incl. finance). Optional month=YYYY-MM (India time) and tenantId."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: Credit Note PDF",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/payments/credit-notes/{{creditNoteId}}/pdf",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "payments",
+                "credit-notes",
+                "{{creditNoteId}}",
+                "pdf"
+              ]
+            },
+            "description": "super_admin, support_agent, finance."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: Issue Credit Note",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/payments/{{invoiceId}}/credit-notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "payments",
+                "{{invoiceId}}",
+                "credit-notes"
+              ]
+            },
+            "description": "Super admin only. kind = refund | cancellation | correction; total (tax included) optional: leave out to credit what is left. Credit notes of one invoice never exceed it (409). Moves no money: refund in the gateway dashboard. Audited.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"refund\",\n  \"reason\": \"Customer asked for a refund\",\n  \"total\": 500\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 2xx', () => pm.response.code >= 200 && pm.response.code < 300);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "19. Meta compliance callbacks (App Review)",
+      "item": [
+        {
+          "name": "Data Deletion Callback",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/data-deletion",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "data-deletion"
+              ]
+            },
+            "description": "Meta calls this when a user removes the app and asks for data deletion. Public (no bearer token); verified with the app secret. Returns {url, confirmation_code}. Uses a fake Facebook user id, so it disables nothing unless a channel stored that id.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "signed_request",
+                  "value": "{{metaSignedRequest}}",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Builds a Meta-style signed_request for a fake Facebook user id, signed with the app secret.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const b64u = (s) => CryptoJS.enc.Base64.stringify(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');",
+                  "const payload = b64u(CryptoJS.enc.Utf8.parse(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now()/1000), user_id: '1234567890' })));",
+                  "const sig = b64u(CryptoJS.HmacSHA256(payload, secret));",
+                  "pm.collectionVariables.set('metaSignedRequest', sig + '.' + payload);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns confirmation code', () => { const j = pm.response.json(); pm.expect(j.confirmation_code).to.match(/^DEL-OMNI-/); pm.collectionVariables.set('metaDeletionCode', j.confirmation_code); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deauthorize Callback",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/deauthorize",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "deauthorize"
+              ]
+            },
+            "description": "Meta calls this when a user removes the app. Disables that user's channels and drops the stored token.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "signed_request",
+                  "value": "{{metaSignedRequest}}",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Builds a Meta-style signed_request for a fake Facebook user id, signed with the app secret.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const b64u = (s) => CryptoJS.enc.Base64.stringify(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');",
+                  "const payload = b64u(CryptoJS.enc.Utf8.parse(JSON.stringify({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now()/1000), user_id: '1234567890' })));",
+                  "const sig = b64u(CryptoJS.HmacSHA256(payload, secret));",
+                  "pm.collectionVariables.set('metaSignedRequest', sig + '.' + payload);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data Deletion Callback (bad signature)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/data-deletion",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "data-deletion"
+              ]
+            },
+            "description": "Must answer 400 for a forged signed_request.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "signed_request",
+                  "value": "forged.payload",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Rejected', () => pm.response.code === 400);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data Deletion Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/meta/data-deletion/status?code={{metaDeletionCode}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "meta",
+                "data-deletion",
+                "status"
+              ],
+              "query": [
+                {
+                  "key": "code",
+                  "value": "{{metaDeletionCode}}"
+                }
+              ]
+            },
+            "description": "Public status lookup used by the /data-deletion page."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Found', () => pm.response.code === 200 && pm.response.json().status === 'completed');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "20. WhatsApp number & template health (plan 024)",
+      "description": "Number status/quality and template quality tracking. Set whatsappChannelId, whatsappWabaId (the WABA of that channel) and whatsappAppSecret (META_APP_SECRET of the target backend) first. The webhook requests are signed simulations of what Meta sends; payload shapes follow Meta's documentation and must be confirmed with a real account (qa/024).",
+      "item": [
+        {
+          "name": "Health summary (all numbers + template counts)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "health"
+              ]
+            },
+            "description": "Tenant API. Returns { channels: [...], templates: { total, byStatus, byQuality } } for the token's workspace only."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('has channels and template counts', () => Array.isArray(b.channels) && b.templates && typeof b.templates.total === 'number');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Health history of one number",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{whatsappChannelId}}/health/events?limit=20&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{whatsappChannelId}}",
+                "health",
+                "events"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Newest first. limit is capped at 100 and a non-numeric limit falls back to 20. Another workspace's channel id returns 404."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('events array with limit/offset', () => Array.isArray(b.events) && b.limit === 20 && b.offset === 0);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: phone_number_quality_update (DOWNGRADE)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Records a quality event and the new tier, then re-reads the rating from Meta in the background (the payload carries the event, not the rating). Send it twice: the second delivery adds no history row.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"phone_number_quality_update\",\n          \"value\": {\n            \"display_phone_number\": \"{{whatsappDisplayDigits}}\",\n            \"event\": \"DOWNGRADE\",\n            \"current_limit\": \"TIER_1K\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: phone_number_name_update (REJECTED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Records the display-name decision and refreshes the number from Meta.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"phone_number_name_update\",\n          \"value\": {\n            \"display_phone_number\": \"{{whatsappDisplayDigits}}\",\n            \"decision\": \"REJECTED\",\n            \"requested_verified_name\": \"New Name\",\n            \"rejection_reason\": \"NAME_NOT_ALLOWED\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: account_update (DISABLED_UPDATE)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Account-level problem: stored as an account event and alerted (email + bell).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"account_update\",\n          \"value\": {\n            \"event\": \"DISABLED_UPDATE\",\n            \"ban_info\": {\n              \"waba_ban_state\": \"SCHEDULE_FOR_DISABLE\"\n            }\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: account_alerts (CRITICAL)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "A CRITICAL alert that is not RESOLVED is treated as worse and alerts the workspace.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"account_alerts\",\n          \"value\": {\n            \"entity_type\": \"WABA\",\n            \"entity_id\": \"{{whatsappWabaId}}\",\n            \"alert_severity\": \"CRITICAL\",\n            \"alert_status\": \"ACTIVE\",\n            \"alert_type\": \"ACCOUNT_RESTRICTION\",\n            \"alert_description\": \"Sample alert from Postman\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: message_template_quality_update (GREEN to RED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Stores the template quality score and alerts through the template:health realtime event.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"message_template_quality_update\",\n          \"value\": {\n            \"message_template_id\": 1,\n            \"message_template_name\": \"{{healthTemplateName}}\",\n            \"message_template_language\": \"en\",\n            \"previous_quality_score\": \"GREEN\",\n            \"new_quality_score\": \"RED\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: template_category_update (UTILITY to MARKETING)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Stores the new category and the previous one; a move to MARKETING counts as worse.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"template_category_update\",\n          \"value\": {\n            \"message_template_id\": 1,\n            \"message_template_name\": \"{{healthTemplateName}}\",\n            \"message_template_language\": \"en\",\n            \"previous_category\": \"UTILITY\",\n            \"new_category\": \"MARKETING\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Webhook: message_template_status_update (REJECTED with reason)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhooks/whatsapp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhooks",
+                "whatsapp"
+              ]
+            },
+            "description": "Existing field, now also persisted (status + rejection reason) next to the audit entry and the template:status toast.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": [\n    {\n      \"id\": \"{{whatsappWabaId}}\",\n      \"time\": 1700000000,\n      \"changes\": [\n        {\n          \"field\": \"message_template_status_update\",\n          \"value\": {\n            \"event\": \"REJECTED\",\n            \"message_template_id\": 1,\n            \"message_template_name\": \"{{healthTemplateName}}\",\n            \"message_template_language\": \"en\",\n            \"reason\": \"INCORRECT_CATEGORY\"\n          }\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Meta signs the exact bytes it sends, so sign the body AFTER {{variables}} are filled in.",
+                  "const secret = pm.collectionVariables.get('whatsappAppSecret');",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const hash = CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex);",
+                  "pm.request.headers.upsert({ key: 'X-Hub-Signature-256', value: 'sha256=' + hash });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Webhook accepted (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform: channel health overview (needs attention)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformSupportToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/channel-health?attention=true&limit=25&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "channel-health"
+              ],
+              "query": [
+                {
+                  "key": "attention",
+                  "value": "true"
+                },
+                {
+                  "key": "limit",
+                  "value": "25"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Platform staff (super_admin, support_agent, platform_dev). Cross-tenant; phone numbers are masked to the last 4 digits. A tenant token gets 401 and platform_tester gets 403. Put a platform staff token in platformSupportToken."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('summary + items', () => b.summary && Array.isArray(b.items));",
+                  "pm.test('phones are masked', () => b.items.every(i => i.phoneLast4 === null || /^[0-9]{1,4}$/.test(i.phoneLast4)));"
+                ]
+              }
+            }
+          ]
         }
       ]
     }

@@ -1,18 +1,39 @@
+import crypto from "crypto";
 import { query, queryOne } from "../../db/pool";
-import { createChannel, updateChannel, Channel } from "../channels/channels.service";
+import {
+  createChannel,
+  updateChannel,
+  findWhatsAppChannel,
+  isWhatsAppConnectedElsewhere,
+  setChannelMetaUserId,
+  Channel,
+} from "../channels/channels.service";
 import { Logger } from "../../utils/logger";
+import { getGraphApiBaseUrl } from "../../config/meta";
+import { applyPhoneHealth } from "../whatsapp-health/health-store";
+import { phoneValuesFromMeta } from "../whatsapp-health/health-values";
 
 const log = new Logger("meta-onboarding");
 
 /**
- * Meta's Graph API base URL. Overridable so this can be pointed at a local
- * mock for testing — graph.facebook.com isn't reachable from every
- * environment (see IMPLEMENTATION_TRACKER.md for what was and wasn't
- * live-tested).
+ * Meta's Graph API base URL (see config/meta.ts). Overridable via META_GRAPH_API_BASE_URL so this can be pointed at
+ * a local mock for testing.
  */
-const GRAPH_API_BASE_URL = process.env.META_GRAPH_API_BASE_URL || "https://graph.facebook.com/v21.0";
+const GRAPH_API_BASE_URL = getGraphApiBaseUrl();
 
-export class EmbeddedSignupError extends Error {}
+/** Meta lets a new Tech Provider onboard 10 business customers per rolling 7 days until it is fully approved. */
+const DEFAULT_ONBOARDING_LIMIT = 10;
+
+export class EmbeddedSignupError extends Error {
+  constructor(
+    message: string,
+    /** HTTP status the route answers with; 400 unless the cause is a conflict. */
+    readonly statusCode: number = 400
+  ) {
+    super(message);
+    this.name = "EmbeddedSignupError";
+  }
+}
 
 export interface MetaPhoneDetails {
   id: string;
@@ -21,6 +42,10 @@ export interface MetaPhoneDetails {
   quality_rating?: string;
   code_verification_status?: string;
   name_status?: string;
+  messaging_limit_tier?: string;
+  /** CONNECTED, FLAGGED, RESTRICTED, ... (plan/024). */
+  status?: string;
+  throughput?: { level?: string };
 }
 
 export interface MetaWabaDetails {
@@ -123,6 +148,67 @@ export async function inspectTokenForWabaAndPhone(
 }
 
 /**
+ * Lists the WhatsApp Business Account ids this token was granted access to (debug_token granular scopes).
+ * Returns an empty list when it cannot be determined, so callers must treat "empty" as "unknown", not "none".
+ */
+export async function fetchTokenWabaIds(accessToken: string): Promise<string[]> {
+  const appId = process.env.META_APP_ID;
+  const appSecret = process.env.META_APP_SECRET;
+  if (!appId || !appSecret) return [];
+  try {
+    const debugUrl = new URL(`${GRAPH_API_BASE_URL}/debug_token`);
+    debugUrl.searchParams.set("input_token", accessToken);
+    debugUrl.searchParams.set("access_token", `${appId}|${appSecret}`);
+    const response = await fetch(debugUrl.toString(), { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) return [];
+    const body = (await response.json()) as {
+      data?: { granular_scopes?: Array<{ scope?: string; target_ids?: unknown }> };
+    };
+    const ids = new Set<string>();
+    for (const scope of body?.data?.granular_scopes ?? []) {
+      if (
+        scope.scope !== "whatsapp_business_management" &&
+        scope.scope !== "whatsapp_business_messaging"
+      ) {
+        continue;
+      }
+      if (!Array.isArray(scope.target_ids)) continue;
+      for (const id of scope.target_ids) {
+        if (typeof id === "string" && /^[0-9]{1,32}$/.test(id)) ids.add(id);
+      }
+    }
+    return [...ids];
+  } catch (err) {
+    log.warn("Could not read WABA ids from token", err instanceof Error ? err.message : err);
+    return [];
+  }
+}
+
+/**
+ * Looks up which Facebook user authorised the token (debug_token `user_id`). It is stored on the channel so that
+ * Meta's Deauthorize / Data Deletion callbacks, which only carry that id, can find and revoke the channel.
+ * Best-effort: a failure here must not block onboarding, the channel just can't be matched by those callbacks.
+ */
+export async function fetchMetaUserId(accessToken: string): Promise<string | null> {
+  const appId = process.env.META_APP_ID;
+  const appSecret = process.env.META_APP_SECRET;
+  if (!appId || !appSecret) return null;
+  try {
+    const debugUrl = new URL(`${GRAPH_API_BASE_URL}/debug_token`);
+    debugUrl.searchParams.set("input_token", accessToken);
+    debugUrl.searchParams.set("access_token", `${appId}|${appSecret}`);
+    const response = await fetch(debugUrl.toString(), { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { data?: { user_id?: unknown } };
+    const userId = body?.data?.user_id;
+    return typeof userId === "string" && /^[0-9]{1,32}$/.test(userId) ? userId : null;
+  } catch (err) {
+    log.warn("Could not resolve Meta user id from token", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+/**
  * Fetches verified phone number details from Meta Graph API.
  * Retrieves verified_name and display_phone_number.
  */
@@ -135,10 +221,12 @@ export async function getMetaPhoneNumberDetails(
     const url = new URL(`${GRAPH_API_BASE_URL}/${phoneNumberId}`);
     url.searchParams.set(
       "fields",
-      "id,verified_name,display_phone_number,quality_rating,code_verification_status,name_status"
+      "id,verified_name,display_phone_number,quality_rating,code_verification_status,name_status," +
+        "messaging_limit_tier,status,throughput"
     );
     const response = await fetch(url.toString(), {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       const errText = await response.text();
@@ -184,91 +272,113 @@ export async function getMetaWabaDetails(
   }
 }
 
+export type RegistrationStatus = "registered" | "already_active" | "failed";
+
+/** Random 6-digit two-step verification PIN for a newly registered number (Meta requires one on /register). */
+export function generateTwoStepPin(): string {
+  return String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+}
+
 /**
  * Registers the tenant's phone number for Cloud API use.
- * In Meta's Embedded Signup popup flow, the phone number is typically already
- * verified and registered. If Meta responds that registration is unsupported
- * (code 100, subcode 33) or already registered (subcode 133010), this handles it
- * gracefully as a non-fatal warning so onboarding continues.
+ * In Meta's Embedded Signup popup flow the number is usually already registered, so a rejection is not fatal:
+ * the outcome is returned and stored on the channel (`registrationStatus`) so the UI can warn when it failed.
+ * The PIN is random per channel and kept encrypted with the credentials; re-registering needs the same PIN.
  */
 export async function registerPhoneNumber(
   phoneNumberId: string,
   accessToken: string,
-  pin: string = "123456"
-): Promise<void> {
+  pin: string
+): Promise<RegistrationStatus> {
   log.info(`Registering phone number ${phoneNumberId} with Cloud API...`);
   try {
     const response = await fetch(`${GRAPH_API_BASE_URL}/${phoneNumberId}/register`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        pin: pin,
-      }),
+      body: JSON.stringify({ messaging_product: "whatsapp", pin }),
+      signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) {
-      const errText = await response.text();
-      try {
-        const errJson = JSON.parse(errText);
-        const msg = errJson?.error?.message || "";
-        const code = errJson?.error?.code;
-        const subcode = errJson?.error?.error_subcode;
-        // If phone number is already registered or verified during the popup flow, continue gracefully
-        if (
-          msg.includes("already registered") ||
-          msg.includes("already verified") ||
-          msg.includes("Unsupported post request") ||
-          subcode === 133010 ||
-          subcode === 33 ||
-          code === 100
-        ) {
-          log.warn(
-            `Phone number ${phoneNumberId} registration skipped / already active (code ${code}, subcode ${subcode}): ${msg}`
-          );
-          return;
-        }
-      } catch {
-        // Not JSON
-      }
-      log.warn(`Phone number registration non-fatal notice (${response.status}): ${errText}`);
-      return;
+    if (response.ok) {
+      log.info(`Phone number ${phoneNumberId} registered successfully`);
+      return "registered";
     }
-    log.info(`Phone number ${phoneNumberId} registered successfully!`);
-  } catch (err: any) {
-    log.warn("Phone number registration non-fatal error:", err?.message || err);
+
+    const errText = await response.text();
+    let message = "";
+    let subcode: number | undefined;
+    try {
+      const errJson = JSON.parse(errText) as { error?: { message?: string; error_subcode?: number } };
+      message = errJson?.error?.message || "";
+      subcode = errJson?.error?.error_subcode;
+    } catch {
+      // Non-JSON error body: treated as a failure below.
+    }
+    if (message.includes("already registered") || message.includes("already verified") || subcode === 133010) {
+      log.warn(`Phone number ${phoneNumberId} was already registered (subcode ${subcode})`);
+      return "already_active";
+    }
+    log.warn(`Phone number registration failed (${response.status}): ${message || "no message"}`);
+    return "failed";
+  } catch (err) {
+    log.warn("Phone number registration request failed:", err instanceof Error ? err.message : err);
+    return "failed";
   }
 }
 
 /**
- * Subscribes your app to receive webhooks for this tenant's WABA. Without
- * this, Embedded Signup completes and the number is registered, but you
- * never receive their inbound messages.
+ * Subscribes your app to receive webhooks for this tenant's WABA. Without this, Embedded Signup completes and the
+ * number is registered, but you never receive their inbound messages, so a failure here stops the onboarding and
+ * is shown to the user instead of leaving a channel that looks active but is silent. Meta answers 200 when the
+ * app is already subscribed, so a repeat call is safe.
  */
 export async function subscribeAppToWaba(wabaId: string, accessToken: string): Promise<void> {
   log.info(`Subscribing app to WABA ${wabaId} webhook events...`);
+  let response: Response;
   try {
-    const response = await fetch(`${GRAPH_API_BASE_URL}/${wabaId}/subscribed_apps`, {
+    response = await fetch(`${GRAPH_API_BASE_URL}/${wabaId}/subscribed_apps`, {
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) {
-      const errText = await response.text();
-      try {
-        const errJson = JSON.parse(errText);
-        const msg = errJson?.error?.message || "";
-        if (msg.includes("already subscribed") || errJson?.error?.code === 100) {
-          log.warn(`WABA ${wabaId} is already subscribed or received notice: ${msg}`);
-          return;
-        }
-      } catch {
-        // Not JSON
-      }
-      log.warn(`Webhook subscription non-fatal notice (${response.status}): ${errText}`);
-      return;
-    }
-    log.info(`WABA ${wabaId} webhook subscription completed!`);
-  } catch (err: any) {
-    log.warn("Webhook subscription non-fatal error:", err?.message || err);
+  } catch (err) {
+    throw new EmbeddedSignupError("Could not reach Meta to subscribe to WhatsApp webhooks. Please try again.");
+  }
+  if (response.ok) {
+    log.info(`WABA ${wabaId} webhook subscription completed`);
+    return;
+  }
+
+  let detail = `status ${response.status}`;
+  try {
+    const body = (await response.json()) as { error?: { message?: string } };
+    if (body?.error?.message) detail = body.error.message;
+  } catch {
+    // Keep the status-only detail.
+  }
+  log.error(`Webhook subscription failed for WABA ${wabaId}: ${detail}`);
+  throw new EmbeddedSignupError(
+    `Meta refused the webhook subscription for this WhatsApp account (${detail}). ` +
+      "Reconnect and make sure you grant access to the WhatsApp Business Account in the Meta popup; " +
+      "if it keeps failing, the account must belong to the business that owns this Meta app, or the app must be Live."
+  );
+}
+
+/**
+ * Stops Meta sending this WABA's webhooks to our app (`DELETE /{waba}/subscribed_apps`). Used when a tenant
+ * disconnects a channel. Best effort: a Meta failure is logged and never blocks the disconnect.
+ */
+export async function unsubscribeAppFromWaba(wabaId: string, accessToken: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${GRAPH_API_BASE_URL}/${wabaId}/subscribed_apps`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) log.warn(`Could not unsubscribe WABA ${wabaId} (${response.status})`);
+    return response.ok;
+  } catch (err) {
+    log.warn(`Could not unsubscribe WABA ${wabaId}:`, err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -289,7 +399,20 @@ export async function completeEmbeddedSignup(params: {
   // 1. Exchange OAuth code for permanent access token
   const accessToken = await exchangeCodeForToken(code);
 
-  // 2. Discover missing wabaId or phoneNumberId if not provided
+  // 2a. The browser-supplied WABA id is only a hint: if the token was not granted access to it (stale value from an
+  // earlier attempt, or an id that is not a WABA), Meta rejects every call on it. Trust the token instead.
+  if (wabaId) {
+    const grantedWabaIds = await fetchTokenWabaIds(accessToken);
+    if (grantedWabaIds.length > 0 && !grantedWabaIds.includes(wabaId)) {
+      log.warn(
+        `WABA id sent by the browser (${wabaId}) is not in the token's granted accounts; using the token's`
+      );
+      wabaId = undefined;
+      phoneNumberId = undefined;
+    }
+  }
+
+  // 2b. Discover missing wabaId or phoneNumberId if not provided
   if (!wabaId || !phoneNumberId) {
     const discovered = await inspectTokenForWabaAndPhone(accessToken);
     if (!wabaId && discovered.wabaId) wabaId = discovered.wabaId;
@@ -303,9 +426,28 @@ export async function completeEmbeddedSignup(params: {
     throw new EmbeddedSignupError("Could not determine WhatsApp Phone Number ID from Meta.");
   }
 
-  // 3. Register phone number & subscribe to webhooks (non-fatal if already active)
-  await registerPhoneNumber(phoneNumberId, accessToken);
+  const metaUserId = await fetchMetaUserId(accessToken);
+
+  // A number (or account) that another workspace already has connected would send its messages to only one of
+  // them, so refuse before touching Meta. Disconnected channels do not count.
+  if (await isWhatsAppConnectedElsewhere({ tenantId, phoneNumberId, wabaId })) {
+    throw new EmbeddedSignupError(
+      "This WhatsApp number or Business Account is already connected to another workspace. " +
+        "Disconnect it there first, or use a different number.",
+      409
+    );
+  }
+
+  // Re-use the channel and PIN of a number this workspace connected before (including a disconnected one, so its
+  // history re-attaches): Meta needs the same PIN to re-register it.
+  const existingChannel = await findWhatsAppChannel({ tenantId, phoneNumberId, wabaId }, { includeInactive: true });
+  const twoStepPin = (existingChannel?.credentials?.twoStepPin as string | undefined) || generateTwoStepPin();
+
+  // 3. Subscribe to webhooks first (fatal on failure) and only then register the number (outcome recorded, not
+  // fatal): registering sets the PIN at Meta, and if the subscription then failed the new PIN would be lost, because
+  // no channel is saved, and the next attempt could not re-register the number.
   await subscribeAppToWaba(wabaId, accessToken);
+  const registrationStatus = await registerPhoneNumber(phoneNumberId, accessToken, twoStepPin);
 
   // 4. Fetch official Meta phone number details and WABA details for display name & metadata
   const [metaPhone, metaWaba] = await Promise.all([
@@ -337,24 +479,17 @@ export async function completeEmbeddedSignup(params: {
     wabaId,
     phoneNumberId,
     accessToken,
-    apiBaseUrl: GRAPH_API_BASE_URL,
     onboardedVia: "tech-provider-embedded-signup",
+    twoStepPin,
+    registrationStatus,
     verifiedName: metaPhone?.verified_name,
     displayPhoneNumber: metaPhone?.display_phone_number,
     businessPhoneNumber: cleanPhone || metaPhone?.display_phone_number,
     qualityRating: metaPhone?.quality_rating,
+    messagingLimitTier: metaPhone?.messaging_limit_tier,
+    messaging_limit_tier: metaPhone?.messaging_limit_tier,
     wabaName: metaWaba?.name,
   };
-
-  // Check if channel already exists for this tenant and phone number / WABA
-  const existingChannel = await queryOne<Channel>(
-    `SELECT * FROM channels
-     WHERE tenant_id = $1
-       AND type = 'whatsapp'
-       AND (credentials->>'phoneNumberId' = $2 OR credentials->>'wabaId' = $3)
-     LIMIT 1`,
-    [tenantId, phoneNumberId, wabaId]
-  );
 
   if (existingChannel) {
     log.info(`Updating existing channel ${existingChannel.id} with fresh Meta credentials...`);
@@ -363,16 +498,43 @@ export async function completeEmbeddedSignup(params: {
       credentials,
       status: "active",
     });
+    if (metaUserId) await setChannelMetaUserId(tenantId, existingChannel.id, metaUserId);
+    await storeSignupHealth(tenantId, existingChannel.id, metaPhone);
     return updated!;
   }
 
   log.info(`Creating new channel "${finalDisplayName}" for tenant ${tenantId}...`);
-  return createChannel({
+  const created = await createChannel({
     tenantId,
     type: "whatsapp",
     displayName: finalDisplayName,
     credentials,
   });
+  if (metaUserId) await setChannelMetaUserId(tenantId, created.id, metaUserId);
+  await storeSignupHealth(tenantId, created.id, metaPhone);
+  return created;
+}
+
+/**
+ * Saves the number's health (quality, status, name status, tier) into the queryable health columns. Best-effort: a
+ * failure here must not undo a successful onboarding, the first reconcile pass fills the columns anyway.
+ */
+async function storeSignupHealth(
+  tenantId: string,
+  channelId: string,
+  metaPhone: MetaPhoneDetails | null
+): Promise<void> {
+  if (!metaPhone) return;
+  try {
+    await applyPhoneHealth({
+      tenantId,
+      channelId,
+      values: phoneValuesFromMeta(metaPhone),
+      source: "manual",
+    });
+  } catch (err) {
+    log.warn("Could not store phone number health after signup", err instanceof Error ? err.message : err);
+  }
 }
 
 /**
@@ -387,15 +549,19 @@ export async function getOnboardingCapacity(): Promise<{
   remaining: number;
   windowDays: number;
 }> {
-  const LIMIT = 10;
   const WINDOW_DAYS = 7;
+  const configured = Number(process.env.META_ONBOARDING_LIMIT_PER_WEEK);
+  const limit = Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_ONBOARDING_LIMIT;
 
+  // Credentials are encrypted, so "connected through Embedded Signup" is read from meta_user_id, which is set only
+  // by that flow (see setChannelMetaUserId).
   const row = await queryOne<{ count: string }>(
-    `SELECT COUNT(*) as count FROM channels
+    `SELECT COUNT(*) AS count FROM channels
      WHERE type = 'whatsapp'
-       AND credentials->>'onboardedVia' = 'tech-provider-embedded-signup'
-       AND created_at > now() - interval '${WINDOW_DAYS} days'`
+       AND meta_user_id IS NOT NULL
+       AND created_at > now() - ($1::int * interval '1 day')`,
+    [WINDOW_DAYS]
   );
   const used = Number(row?.count ?? 0);
-  return { used, limit: LIMIT, remaining: Math.max(0, LIMIT - used), windowDays: WINDOW_DAYS };
+  return { used, limit, remaining: Math.max(0, limit - used), windowDays: WINDOW_DAYS };
 }

@@ -1,4 +1,11 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadBucketCommand, CreateBucketCommand } from "@aws-sdk/client-s3";
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  HeadBucketCommand,
+  CreateBucketCommand,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const BUCKET = process.env.MEDIA_BUCKET || "omni-platform-media";
@@ -70,13 +77,70 @@ export async function getMediaDownloadUrl(key: string, expiresInSeconds = 3600):
   });
 }
 
-/** Fetch media object body and headers directly for streaming through API */
-export async function getMediaObject(key: string): Promise<{ body: any; contentType: string; contentLength?: number }> {
+/** Meta downloads a template header right after the send request, so a day is plenty. */
+const HEADER_MEDIA_URL_TTL_SECONDS = 24 * 60 * 60;
+
+/**
+ * URL to hand to WhatsApp for a template's media header. An uploaded file is always signed fresh
+ * from its storage key: the URL saved on a flow node or campaign at upload time expires (7 days at
+ * most), so reusing it would break every send after that. `savedValue` is the pasted external URL or
+ * {{variable}} result, used when there is no storage key (or as a fallback if signing fails).
+ */
+export async function resolveHeaderMediaUrl(
+  mediaStorageKey: string | undefined,
+  savedValue: string | undefined
+): Promise<string | undefined> {
+  if (!mediaStorageKey) return savedValue;
+  try {
+    return await getMediaDownloadUrl(mediaStorageKey, HEADER_MEDIA_URL_TTL_SECONDS);
+  } catch (err) {
+    if (savedValue) return savedValue;
+    throw err;
+  }
+}
+
+export interface MediaObject {
+  // The AWS SDK types Body as a union of Node/web streams; the route narrows it before piping.
+  body: unknown;
+  contentType: string;
+  /** Bytes in `body` (the requested slice when `range` was passed). */
+  contentLength?: number;
+  /** `Content-Range` value, present only when `range` was passed and honoured. */
+  contentRange?: string;
+}
+
+/** Fetch media object body and headers directly for streaming through API. `range` is an HTTP Range header value. */
+export async function getMediaObject(key: string, range?: string): Promise<MediaObject> {
   const s3 = getS3Client();
-  const res = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+  const res = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key, Range: range }));
   return {
     body: res.Body,
     contentType: res.ContentType || "application/octet-stream",
     contentLength: res.ContentLength,
+    contentRange: res.ContentRange,
   };
+}
+
+// Invoices and credit notes (plan/018) are tax records that must be kept for years. They default to the media
+// bucket under an `invoices/` prefix that no media route can read; set INVOICE_S3_BUCKET to keep them in a
+// bucket with its own retention rules (the media bucket may have lifecycle rules that expire old files).
+const INVOICE_BUCKET = process.env.INVOICE_S3_BUCKET || BUCKET;
+
+export async function uploadInvoiceObject(params: { key: string; body: Buffer }): Promise<void> {
+  await getS3Client().send(
+    new PutObjectCommand({ Bucket: INVOICE_BUCKET, Key: params.key, Body: params.body, ContentType: "application/pdf" })
+  );
+}
+
+export async function getInvoiceObject(key: string): Promise<Buffer> {
+  const res = await getS3Client().send(new GetObjectCommand({ Bucket: INVOICE_BUCKET, Key: key }));
+  const body = res.Body as { transformToByteArray?: () => Promise<Uint8Array> } | undefined;
+  if (!body?.transformToByteArray) throw new Error("Invoice object has no readable body");
+  return Buffer.from(await body.transformToByteArray());
+}
+
+/** Removes an uploaded object, e.g. when the message it was uploaded for could not be sent. */
+export async function deleteMedia(key: string): Promise<void> {
+  const s3 = getS3Client();
+  await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }));
 }

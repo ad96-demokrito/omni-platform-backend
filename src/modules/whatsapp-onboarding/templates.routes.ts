@@ -2,10 +2,17 @@ import { Router } from "express";
 import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { getChannelWithCredentials } from "../channels/channels.service";
-import { listTemplates, createTemplate } from "./templates.service";
+import { listTemplates, createTemplate, deleteTemplate } from "./templates.service";
+import { AuditService } from "../audit/audit.service";
+import { collectMediaStorageKeys, validateCarouselTemplate } from "./carousel-template";
+import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 import { Logger } from "../../utils/logger";
+import { getGraphApiBaseUrl } from "../../config/meta";
 
 const log = new Logger("templates");
+
+// Meta template names: lowercase letters, digits and underscores only.
+const TEMPLATE_NAME_REGEX = /^[a-z0-9_]{1,512}$/;
 
 export const templatesRouter = Router();
 templatesRouter.use(requireAuth);
@@ -42,7 +49,7 @@ async function loadWhatsAppChannelOrRespond(
   return {
     wabaId: credentials.wabaId,
     accessToken: credentials.accessToken,
-    apiBaseUrl: credentials.apiBaseUrl || "https://graph.facebook.com/v21.0",
+    apiBaseUrl: getGraphApiBaseUrl(),
   };
 }
 
@@ -73,6 +80,19 @@ templatesRouter.post(
       return res.status(400).json({ error: "name, language, category, and components are required" });
     }
 
+    // Header sample files are read from object storage by key: they must belong to this tenant.
+    const tenantId = req.auth!.tenantId;
+    for (const key of collectMediaStorageKeys(components)) {
+      if (!isSafeMediaKey(key) || !tenantOwnsKey(tenantId, key)) {
+        return res.status(404).json({ error: "Media file not found" });
+      }
+    }
+
+    const carouselError = validateCarouselTemplate(category, components);
+    if (carouselError) {
+      return res.status(400).json({ error: carouselError, code: "INVALID_CAROUSEL_TEMPLATE" });
+    }
+
     try {
       const result = await createTemplate(creds.wabaId, creds.accessToken, creds.apiBaseUrl, {
         name,
@@ -84,5 +104,33 @@ templatesRouter.post(
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create template" });
     }
+  })
+);
+
+templatesRouter.delete(
+  "/:channelId/templates/:name",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const templateName = req.params.name;
+    if (!TEMPLATE_NAME_REGEX.test(templateName)) {
+      return res.status(400).json({ error: "Invalid template name" });
+    }
+    const creds = await loadWhatsAppChannelOrRespond(req, res);
+    if (!creds) return;
+
+    try {
+      await deleteTemplate(creds.wabaId, creds.accessToken, creds.apiBaseUrl, templateName);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : "Failed to delete template" });
+    }
+    await AuditService.record({
+      tenantId: req.auth!.tenantId,
+      userId: req.auth!.userId,
+      action: "whatsapp.template_delete",
+      resourceType: "channel",
+      resourceId: req.params.channelId,
+      details: { templateName },
+    });
+    res.status(204).end();
   })
 );

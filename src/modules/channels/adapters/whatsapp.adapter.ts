@@ -1,5 +1,13 @@
 import crypto from "crypto";
-import { ChannelAdapter, NormalizedMessage, OutboundMessage, MessageStatusUpdate } from "./channel-adapter.interface";
+import { getGraphApiBaseUrl } from "../../../config/meta";
+import { buildCarouselReplyPayload } from "../carousel-reply";
+import {
+  ChannelAdapter,
+  NormalizedMessage,
+  OutboundCarouselCard,
+  OutboundMessage,
+  MessageStatusUpdate,
+} from "./channel-adapter.interface";
 
 /**
  * WhatsApp adapter, written against the Meta Cloud API webhook shape (most
@@ -76,15 +84,24 @@ export class WhatsAppAdapter implements ChannelAdapter {
             text = `🛒 Order received: ${itemsDesc || "Cart items"}${msg.order?.text ? ` (Note: "${msg.order.text}")` : ""}`;
           }
 
+          let receivedAt = new Date();
+          if (msg.timestamp) {
+            const ts = Number(msg.timestamp);
+            if (!isNaN(ts) && ts > 0) {
+              receivedAt = ts > 1e11 ? new Date(ts) : new Date(ts * 1000);
+            }
+          }
+
           messages.push({
             channelExternalContactId: msg.from,
             contactName,
             type: mapMessageType(msg.type),
             text,
+            buttonPayload: typeof msg.button?.payload === "string" ? msg.button.payload : undefined,
             mediaUrl: mediaId, // media needs a follow-up media-download call
             providerMessageId: msg.id,
             raw: msg,
-            receivedAt: new Date(Number(msg.timestamp) * 1000),
+            receivedAt,
           });
         }
       }
@@ -105,13 +122,33 @@ export class WhatsAppAdapter implements ChannelAdapter {
         // Status updates come in value.statuses array (separate from value.messages)
         for (const status of value?.statuses ?? []) {
           const errorInfo = status.errors?.[0];
+          let statusTimestamp = new Date();
+          if (status.timestamp) {
+            const ts = Number(status.timestamp);
+            if (!isNaN(ts) && ts > 0) {
+              statusTimestamp = ts > 1e11 ? new Date(ts) : new Date(ts * 1000);
+            }
+          }
+
+          let errorMessage: string | undefined;
+          if (errorInfo) {
+            const details = errorInfo.error_data?.details;
+            const title = errorInfo.title;
+            const msg = errorInfo.message;
+            if (details && (title || msg)) {
+              const header = title || msg;
+              errorMessage = header && !details.toLowerCase().includes(header.toLowerCase()) ? `${header}: ${details}` : details;
+            } else {
+              errorMessage = details || msg || title || undefined;
+            }
+          }
 
           statusUpdates.push({
             providerMessageId: status.id,
             status: mapStatusValue(status.status),
             errorCode: errorInfo?.code ? String(errorInfo.code) : undefined,
-            errorMessage: errorInfo?.message || errorInfo?.title || errorInfo?.error_data?.details || undefined,
-            timestamp: new Date(Number(status.timestamp) * 1000),
+            errorMessage,
+            timestamp: statusTimestamp,
           });
         }
       }
@@ -131,7 +168,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
       throw new Error("Channel is missing accessToken in credentials. Please reconnect the WhatsApp channel.");
     }
 
-    const baseUrl = credentials.apiBaseUrl || "https://graph.facebook.com/v20.0";
+    const baseUrl = getGraphApiBaseUrl();
     const url = `${baseUrl}/${credentials.phoneNumberId}/messages`;
 
     const body = buildOutboundBody(message);
@@ -168,9 +205,11 @@ export class WhatsAppAdapter implements ChannelAdapter {
         if (metaErr) {
           if (metaErr.code === 131047) {
             errorMsg = "WhatsApp 24-hour customer window expired. You must use an approved template to re-engage with this customer.";
+          } else if (metaErr.code === 131048 || metaErr.code === 131056 || metaErr.code === 80007) {
+            errorMsg = `WhatsApp 24-hour messaging limit tier reached (${metaErr.code}): ${metaErr.message}. Broadcast recipient was capped under your Meta messaging tier.`;
           } else if (metaErr.message) {
             errorMsg = `WhatsApp API error (${metaErr.code || response.status}): ${metaErr.message}`;
-            if (metaErr.error_data?.details) {
+            if (metaErr.error_data?.details && !metaErr.message.toLowerCase().includes(metaErr.error_data.details.toLowerCase())) {
               errorMsg += ` - ${metaErr.error_data.details}`;
             }
           }
@@ -194,7 +233,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     mediaId: string,
     credentials: { accessToken: string; apiBaseUrl?: string }
   ): Promise<{ buffer: Buffer; contentType: string }> {
-    const baseUrl = credentials.apiBaseUrl || "https://graph.facebook.com/v20.0";
+    const baseUrl = getGraphApiBaseUrl();
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
@@ -288,6 +327,48 @@ function extractInteractiveReplyText(msg: any): string | undefined {
   return interactive?.button_reply?.title ?? interactive?.list_reply?.title;
 }
 
+/** Parameters of one carousel card (header media, body variables, button values). */
+function buildCarouselCard(card: OutboundCarouselCard, cardIndex: number) {
+  const mediaType = card.headerType.toLowerCase();
+  const components: Record<string, unknown>[] = [
+    {
+      type: "header",
+      parameters: [{ type: mediaType, [mediaType]: { link: card.headerValue } }],
+    },
+  ];
+
+  if (card.bodyParams && card.bodyParams.length > 0) {
+    components.push({
+      type: "body",
+      parameters: card.bodyParams.map((text) => ({ type: "text", text })),
+    });
+  }
+
+  for (const button of card.buttons ?? []) {
+    if (button.subType === "quick_reply") {
+      // The payload comes back on the tap and names the card, so two cards with the same button
+      // label can be told apart (see carousel-reply.ts). A caller-supplied payload wins.
+      const payload =
+        button.param || buildCarouselReplyPayload(cardIndex + 1, button.text || `button ${button.index + 1}`);
+      components.push({
+        type: "button",
+        sub_type: "quick_reply",
+        index: String(button.index),
+        parameters: [{ type: "payload", payload }],
+      });
+    } else if (button.param) {
+      components.push({
+        type: "button",
+        sub_type: "url",
+        index: String(button.index),
+        parameters: [{ type: "text", text: button.param }],
+      });
+    }
+  }
+
+  return { card_index: cardIndex, components };
+}
+
 function buildOutboundBody(message: OutboundMessage) {
   const base = {
     messaging_product: "whatsapp",
@@ -308,12 +389,17 @@ function buildOutboundBody(message: OutboundMessage) {
           parameters: [{ type: "text", text: message.headerValue }],
         });
       } else if (["IMAGE", "VIDEO", "DOCUMENT"].includes(message.headerType)) {
+        const paramType = message.headerType.toLowerCase();
+        const mediaObj: Record<string, any> = { link: message.headerValue };
+        if (message.headerType === "DOCUMENT" && message.filename) {
+          mediaObj.filename = message.filename;
+        }
         components.push({
           type: "header",
           parameters: [
             {
-              type: message.headerType.toLowerCase(),
-              [message.headerType.toLowerCase()]: { link: message.headerValue },
+              type: paramType,
+              [paramType]: mediaObj,
             },
           ],
         });
@@ -335,6 +421,14 @@ function buildOutboundBody(message: OutboundMessage) {
           type: "text",
           text: message.templateParams![k],
         })),
+      });
+    }
+
+    // Media-card carousel: one entry per card, in the template's card order.
+    if (message.carouselCards && message.carouselCards.length > 0) {
+      components.push({
+        type: "carousel",
+        cards: message.carouselCards.map((card, cardIndex) => buildCarouselCard(card, cardIndex)),
       });
     }
 
@@ -377,7 +471,57 @@ function buildOutboundBody(message: OutboundMessage) {
       },
     };
   }
-  // image / document
+  // image / document / audio / video / sticker
+  if (message.type === "image") {
+    return {
+      ...base,
+      type: "image",
+      image: {
+        link: message.mediaUrl,
+        caption: message.text || undefined,
+      },
+    };
+  }
+  if (message.type === "video") {
+    return {
+      ...base,
+      type: "video",
+      video: {
+        link: message.mediaUrl,
+        caption: message.text || undefined,
+      },
+    };
+  }
+  if (message.type === "document") {
+    return {
+      ...base,
+      type: "document",
+      document: {
+        link: message.mediaUrl,
+        caption: message.text || undefined,
+        filename: message.filename || undefined,
+      },
+    };
+  }
+  if (message.type === "audio") {
+    return {
+      ...base,
+      type: "audio",
+      audio: {
+        link: message.mediaUrl,
+      },
+    };
+  }
+  if (message.type === "sticker") {
+    return {
+      ...base,
+      type: "sticker",
+      sticker: {
+        link: message.mediaUrl,
+      },
+    };
+  }
+
   return {
     ...base,
     type: message.type,

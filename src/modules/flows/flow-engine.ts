@@ -1,4 +1,15 @@
-import { FlowDefinition, FlowNode, WaitNode } from "./flows.types";
+import {
+  FlowDefinition,
+  FlowNode,
+  WaitNode,
+  AIAgentNode,
+  IntentRouterNode,
+  HandoffAssignMode,
+  HandoffPriority,
+} from "./flows.types";
+import { CarouselCardInput, mapCarouselCardTexts } from "../channels/carousel-send";
+import { RAGService } from "../ai/rag.service";
+import { CopilotService } from "../ai/copilot.service";
 
 export interface OutboundFlowMessage {
   type: "text" | "template";
@@ -8,6 +19,9 @@ export interface OutboundFlowMessage {
   templateParams?: Record<string, string>;
   headerType?: "TEXT" | "IMAGE" | "DOCUMENT" | "VIDEO";
   headerValue?: string;
+  mediaStorageKey?: string;
+  filename?: string;
+  carouselCards?: CarouselCardInput[];
   nodeId?: string;
   waitForDelivery?: boolean;
 }
@@ -17,13 +31,36 @@ export interface ScheduledResume {
   targetNodeId: string;
 }
 
+/** A question the contact answered during this pass (input node or template button). */
+export interface FlowAnswer {
+  nodeId: string;
+  question: string;
+  answer: string;
+}
+
+/** What a hand-off node asked for, with its text already interpolated. Set when `status` is "handed_off". */
+export interface HandoffRequest {
+  nodeId: string;
+  teamId?: string;
+  agentUserId?: string;
+  assignMode: HandoffAssignMode;
+  reason?: string;
+  priority: HandoffPriority;
+  /** 0 = never resume the bot automatically. */
+  timeoutMinutes: number;
+  timeoutMessage?: string;
+}
+
 export interface AdvanceResult {
   nextNodeId: string | null;
   variables: Record<string, any>;
   status: "running" | "waiting" | "awaiting_delivery" | "completed" | "handed_off";
   /** Messages to send out, in order, as this pass through the graph executes. */
   outboundMessages: OutboundFlowMessage[];
+  handoff?: HandoffRequest;
   scheduledResume?: ScheduledResume;
+  /** Questions answered during this pass, in order. Set by `advanceFlow`. */
+  answers?: FlowAnswer[];
 }
 
 function getNode(def: FlowDefinition, id: string): FlowNode | undefined {
@@ -107,10 +144,28 @@ export async function advanceFlow(
   def: FlowDefinition,
   state: { currentNodeId: string | null; variables: Record<string, any> },
   incomingText?: string,
-  resumeAtNodeId?: string
+  resumeAtNodeId?: string,
+  context?: { tenantId?: string; conversationId?: string }
+): Promise<AdvanceResult> {
+  // Collected as a side channel so the many early returns below stay untouched.
+  const answers: FlowAnswer[] = [];
+  const result = await runFlowSteps(def, state, answers, incomingText, resumeAtNodeId, context);
+  return { ...result, answers };
+}
+
+async function runFlowSteps(
+  def: FlowDefinition,
+  state: { currentNodeId: string | null; variables: Record<string, any> },
+  answers: FlowAnswer[],
+  incomingText?: string,
+  resumeAtNodeId?: string,
+  context?: { tenantId?: string; conversationId?: string }
 ): Promise<AdvanceResult> {
   let nodeId: string | null = resumeAtNodeId ?? state.currentNodeId ?? def.entryNodeId;
   const variables = { ...state.variables };
+  if (incomingText !== undefined) {
+    variables["last_message"] = incomingText;
+  }
   const outboundMessages: OutboundFlowMessage[] = [];
   let pendingReply = incomingText;
 
@@ -150,6 +205,11 @@ export async function advanceFlow(
         const alreadyWaitingHere = state.currentNodeId === node.id;
         if (alreadyWaitingHere && pendingReply !== undefined) {
           variables[node.saveAs] = pendingReply;
+          answers.push({
+            nodeId: node.id,
+            question: interpolate(node.prompt, variables),
+            answer: pendingReply,
+          });
           pendingReply = undefined;
           nodeId = resolvePortNext(node, "continue");
           continue;
@@ -165,6 +225,13 @@ export async function advanceFlow(
         if (alreadyWaitingHere && pendingReply !== undefined) {
           if (node.saveAs) {
             variables[node.saveAs] = pendingReply;
+          }
+          if (node.saveAs || (node.buttons && node.buttons.length > 0)) {
+            answers.push({
+              nodeId: node.id,
+              question: node.templateName,
+              answer: pendingReply,
+            });
           }
 
           // Match incoming reply against configured button actions (case-insensitive trim)
@@ -201,6 +268,11 @@ export async function advanceFlow(
           templateParams: interpolatedParams,
           headerType: node.headerType,
           headerValue: interpolatedHeaderValue,
+          mediaStorageKey: node.mediaStorageKey,
+          filename: node.filename,
+          carouselCards: node.carouselCards
+            ? mapCarouselCardTexts(node.carouselCards, (value) => interpolate(value, variables))
+            : undefined,
           nodeId: node.id,
           waitForDelivery: shouldWaitForDelivery,
         });
@@ -245,8 +317,12 @@ export async function advanceFlow(
       }
 
       case "condition": {
-        const value = variables[node.variable];
-        const branch = node.branches?.find((b) => b.equals === String(value));
+        const rawValue = variables[node.variable];
+        const strVal = rawValue !== undefined && rawValue !== null ? String(rawValue).trim().toLowerCase() : "";
+        const branch = node.branches?.find((b) => {
+          const bVal = String(b.equals).trim().toLowerCase();
+          return bVal === strVal || b.equals === String(rawValue);
+        });
         nodeId = branch?.next ?? node.default ?? null;
         continue;
       }
@@ -285,8 +361,116 @@ export async function advanceFlow(
         continue;
       }
 
+      case "ai_agent": {
+        const queryVar = (node as AIAgentNode).queryVariable;
+        const userQuery = queryVar
+          ? String(variables[queryVar] ?? "")
+          : String(incomingText ?? variables["last_message"] ?? variables["query"] ?? "");
+        const kbId = (node as AIAgentNode).knowledgeBaseId;
+
+        if (context?.tenantId && kbId && userQuery.trim()) {
+          try {
+            const interpolatedQuery = interpolate(userQuery, variables);
+            const customPrompt = (node as AIAgentNode).prompt
+              ? interpolate((node as AIAgentNode).prompt!, variables)
+              : undefined;
+
+            const ragResult = await RAGService.queryKnowledgeBase({
+              tenantId: context.tenantId,
+              knowledgeBaseId: kbId,
+              query: interpolatedQuery,
+              conversationId: context.conversationId,
+              customSystemPrompt: customPrompt,
+            });
+
+            const saveKey = (node as AIAgentNode).saveResponseAs || "ai_response";
+            variables[saveKey] = ragResult.answer;
+            variables[`${saveKey}_confidence`] = ragResult.confidence;
+
+            if ((node as AIAgentNode).sendImmediately !== false && ragResult.answer) {
+              outboundMessages.push({
+                type: "text",
+                text: ragResult.answer,
+                nodeId: node.id,
+              });
+            }
+
+            const threshold = (node as AIAgentNode).fallbackThreshold ?? 0.2;
+            if (ragResult.confidence < threshold && (node as AIAgentNode).onFallback) {
+              nodeId = (node as AIAgentNode).onFallback!;
+            } else {
+              nodeId = resolvePortNext(node, "continue");
+            }
+          } catch (err) {
+            console.error(`[flow-engine] AI Agent node ${node.id} execution failed:`, err);
+            nodeId = (node as AIAgentNode).onFallback || resolvePortNext(node, "continue");
+          }
+        } else {
+          nodeId = (node as AIAgentNode).onFallback || resolvePortNext(node, "continue");
+        }
+        continue;
+      }
+
+      case "intent_router": {
+        const inputVar = (node as IntentRouterNode).inputVariable;
+        const textToClassify = inputVar
+          ? String(variables[inputVar] ?? "")
+          : String(incomingText ?? variables["last_message"] ?? "");
+
+        if (context?.tenantId && textToClassify.trim()) {
+          try {
+            const interpolatedText = interpolate(textToClassify, variables);
+            const classification = await CopilotService.classifyIntentAndSentiment(
+              context.tenantId,
+              interpolatedText
+            );
+
+            const saveIntentKey = (node as IntentRouterNode).saveIntentAs || "detected_intent";
+            const saveSentimentKey = (node as IntentRouterNode).saveSentimentAs || "detected_sentiment";
+            variables[saveIntentKey] = classification.intent;
+            variables[saveSentimentKey] = classification.sentiment;
+            variables[`${saveIntentKey}_confidence`] = classification.confidence;
+
+            const branches = (node as IntentRouterNode).branches || [];
+            const matchedBranch = branches.find(
+              (b) => b.intent.toLowerCase() === classification.intent.toLowerCase()
+            );
+
+            nodeId = matchedBranch?.next ?? (node as IntentRouterNode).default ?? resolvePortNext(node, "continue");
+          } catch (err) {
+            console.error(`[flow-engine] Intent Router node ${node.id} execution failed:`, err);
+            nodeId = (node as IntentRouterNode).default ?? resolvePortNext(node, "continue");
+          }
+        } else {
+          nodeId = (node as IntentRouterNode).default ?? resolvePortNext(node, "continue");
+        }
+        continue;
+      }
+
       case "handoff": {
-        return { nextNodeId: null, variables, status: "handed_off", outboundMessages };
+        // The customer is told what happens next; without this message they hear nothing until an agent writes.
+        const customerMessage = node.customerMessage ? interpolate(node.customerMessage, variables).trim() : "";
+        if (customerMessage) {
+          outboundMessages.push({ type: "text", text: customerMessage, nodeId: node.id });
+        }
+        return {
+          nextNodeId: null,
+          variables,
+          status: "handed_off",
+          outboundMessages,
+          handoff: {
+            nodeId: node.id,
+            teamId: node.teamId || undefined,
+            agentUserId: node.agentUserId || undefined,
+            assignMode: node.assignMode ?? "default",
+            reason: node.reason ? interpolate(node.reason, variables).trim() || undefined : undefined,
+            priority: node.priority ?? "normal",
+            timeoutMinutes: node.timeoutMinutes && node.timeoutMinutes > 0 ? node.timeoutMinutes : 0,
+            timeoutMessage: node.timeoutMessage
+              ? interpolate(node.timeoutMessage, variables).trim() || undefined
+              : undefined,
+          },
+        };
       }
 
       case "end": {

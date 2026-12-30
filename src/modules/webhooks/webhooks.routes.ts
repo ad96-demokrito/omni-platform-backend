@@ -1,15 +1,33 @@
-import { Router } from "express";
+import crypto from "crypto";
+import { Request, Router } from "express";
 import { queryOne } from "../../db/pool";
 import { getAdapter } from "../channels/channel-registry";
 import { findOrCreateContact } from "../contacts/contacts.service";
 import { findOrCreateOpenConversation } from "../conversations/conversations.service";
 import { recordInboundMessage, recordMessageStatusEvent } from "../messages/messages.service";
 import { runFlowForConversation, handleDeliveryStatusCallback } from "../flows/flow-engine-runner";
+import { applyDeliveryReceipt } from "../campaigns/campaigns.service";
 import { createOrder } from "../commerce/orders.service";
 import { getProductBySku } from "../commerce/products.service";
 import { asyncHandler } from "../../middleware/async-handler";
 import { uploadMedia } from "../../db/object-storage";
 import { Logger } from "../../utils/logger";
+import { parseCarouselReplyPayload } from "../channels/carousel-reply";
+import { parseTemplateStatusUpdates } from "../whatsapp-onboarding/template-status";
+import { handleHealthWebhook, recordTemplateStatusUpdate } from "../whatsapp-health/health-webhook";
+import { emitRealtimeEvent } from "../realtime/websocket.service";
+import { AuditService } from "../audit/audit.service";
+import {
+  markOptedInFromInboundMessage,
+  parseOptKeyword,
+  setContactOptIn,
+} from "../contacts/opt-in";
+import {
+  getChannelByIdUnscoped,
+  findWhatsAppChannel,
+  findTelegramChannel,
+  Channel,
+} from "../channels/channels.service";
 
 const log = new Logger("webhooks");
 
@@ -67,13 +85,6 @@ function getExtensionFromMimeType(mimeType: string, defaultExt: string = "bin"):
   }
 }
 
-interface ChannelRow {
-  id: string;
-  tenant_id: string;
-  credentials: any;
-  default_flow_id: string | null;
-}
-
 /**
  * Shared by every channel:
  * 1. Resolves channel (by UUID if provided, or dynamically by Phone Number ID / WABA ID from payload)
@@ -88,18 +99,15 @@ async function processInboundWebhook(
   parsedBody: any,
   headers: Record<string, string | string[] | undefined>
 ): Promise<{ status: number }> {
-  let channel: ChannelRow | null = null;
+  let channel: Channel | null = null;
 
-  // 1. If a valid UUID channelId is provided in URL, look up channel directly
+  // 1. If a valid UUID channelId is provided in URL, look up channel directly (with decrypted credentials)
   if (isValidUuid(channelId)) {
-    channel = await queryOne<ChannelRow>(
-      "SELECT id, tenant_id, credentials, default_flow_id FROM channels WHERE id = $1 AND type = $2",
-      [channelId, channelType]
-    );
+    channel = await getChannelByIdUnscoped(channelId);
   }
 
-  // 2. If channel was not resolved by UUID (e.g. Meta app-level webhook to /webhooks/whatsapp or /webhooks/whatsapp/CHANNEL_ID),
-  // dynamically resolve channel by WhatsApp Phone Number ID or WABA ID from payload
+  // 2. If channel was not resolved by UUID (e.g. Meta app-level webhook to /webhooks/whatsapp),
+  // dynamically resolve channel by WhatsApp Phone Number ID or WABA ID from payload using decrypted credentials
   if (!channel && channelType === "whatsapp" && parsedBody) {
     let extractedPhoneId: string | undefined;
     let extractedWabaId: string | undefined;
@@ -112,29 +120,17 @@ async function processInboundWebhook(
       }
     }
 
-    if (extractedPhoneId) {
-      channel = await queryOne<ChannelRow>(
-        `SELECT id, tenant_id, credentials, default_flow_id
-         FROM channels
-         WHERE type = 'whatsapp'
-           AND credentials->>'phoneNumberId' = $1
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [extractedPhoneId]
-      );
+    if (extractedPhoneId || extractedWabaId) {
+      channel = await findWhatsAppChannel({
+        phoneNumberId: extractedPhoneId,
+        wabaId: extractedWabaId,
+      });
     }
+  }
 
-    if (!channel && extractedWabaId) {
-      channel = await queryOne<ChannelRow>(
-        `SELECT id, tenant_id, credentials, default_flow_id
-         FROM channels
-         WHERE type = 'whatsapp'
-           AND credentials->>'wabaId' = $1
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [extractedWabaId]
-      );
-    }
+  // 3. If Telegram webhook without channelId in URL, match dynamically if applicable
+  if (!channel && channelType === "telegram" && parsedBody) {
+    // Telegram webhook payload or headers
   }
 
   if (!channel) {
@@ -144,19 +140,58 @@ async function processInboundWebhook(
     return { status: 200 };
   }
 
+  // A channel the tenant disconnected (or Meta revoked) keeps its history but takes no new traffic. Answer 200 so the
+  // provider does not retry.
+  if (channel.status !== "active") {
+    log.warn(`Ignoring ${channelType} webhook for inactive channel ${channel.id} (status ${channel.status})`);
+    return { status: 200 };
+  }
+
   const adapter = getAdapter(channelType);
 
-  const signatureOk = adapter.verifyWebhookSignature(rawBody, headers, channel.credentials);
+  const signatureOk = adapter.verifyWebhookSignature(rawBody, headers, channel.credentials || {});
   if (!signatureOk) {
     log.warn(`Rejected ${channelType} webhook for channel ${channel.id}: bad signature`);
     return { status: 401 };
+  }
+
+  // Number and template health (quality, status, category, account alerts): stored with history and alerted on.
+  if (channelType === "whatsapp") {
+    await handleHealthWebhook(channel, parsedBody);
+  }
+
+  // Template review outcomes (message_template_status_update): record them and nudge the tenant's open screens.
+  if (channelType === "whatsapp") {
+    for (const update of parseTemplateStatusUpdates(parsedBody)) {
+      await recordTemplateStatusUpdate(channel, update);
+      await AuditService.record({
+        tenantId: channel.tenant_id,
+        action: "whatsapp.template_status",
+        resourceType: "channel",
+        resourceId: channel.id,
+        details: {
+          templateName: update.templateName,
+          language: update.language,
+          event: update.event,
+          reason: update.reason,
+        },
+      });
+      await emitRealtimeEvent(channel.tenant_id, "template:status", {
+        channelId: channel.id,
+        templateName: update.templateName,
+        event: update.event,
+        reason: update.reason,
+      }).catch((err) => {
+        log.error(`template status realtime emit failed for channel ${channel.id}:`, err);
+      });
+    }
   }
 
   // 1. Process delivery receipts and ecosystem status callbacks
   if (typeof adapter.parseStatusWebhook === "function") {
     const statusUpdates = adapter.parseStatusWebhook(parsedBody);
     for (const update of statusUpdates) {
-      const { conversationId } = await recordMessageStatusEvent({
+      const { conversationId, isDuplicate } = await recordMessageStatusEvent({
         tenantId: channel.tenant_id,
         providerMessageId: update.providerMessageId,
         status: update.status,
@@ -165,7 +200,20 @@ async function processInboundWebhook(
         timestamp: update.timestamp,
       });
 
-      if (conversationId) {
+      // Reflect the receipt on the campaign recipient that owns this message (no-op for non-campaign messages)
+      await applyDeliveryReceipt({
+        tenantId: channel.tenant_id,
+        providerMessageId: update.providerMessageId,
+        status: update.status,
+        errorCode: update.errorCode,
+        errorMessage: update.errorMessage,
+        timestamp: update.timestamp,
+      }).catch((err) => {
+        log.error(`campaign receipt update failed for ${update.providerMessageId}:`, err);
+      });
+
+      // A replayed receipt must not advance a flow a second time; the campaign receipt above is idempotent.
+      if (conversationId && !isDuplicate) {
         // Trigger state machine transition along Delivered or Failed port
         await handleDeliveryStatusCallback({
           tenantId: channel.tenant_id,
@@ -196,6 +244,7 @@ async function processInboundWebhook(
       tenantId: channel.tenant_id,
       contactId: contact.id,
       channelId: channel.id,
+      reuseClosed: true, // a customer message reopens their closed case (see recordInboundMessage)
     });
 
     let storedMediaKey: string | undefined;
@@ -208,7 +257,7 @@ async function processInboundWebhook(
         msg.type === "sticker")
     ) {
       try {
-        const { buffer, contentType } = await adapter.downloadMedia(msg.mediaUrl, channel.credentials);
+        const { buffer, contentType } = await adapter.downloadMedia(msg.mediaUrl, channel.credentials || {});
         const extension = getExtensionFromMimeType(contentType, msg.type === "image" ? "jpg" : "bin");
         const key = `${channel.tenant_id}/${conversation.id}/${Date.now()}.${extension}`;
         await uploadMedia({ key, body: buffer, contentType });
@@ -221,6 +270,9 @@ async function processInboundWebhook(
       }
     }
 
+    // A tap on a carousel card's quick-reply button says which card it was on (see carousel-reply.ts).
+    const carouselReply = parseCarouselReplyPayload(msg.buttonPayload);
+
     const { isDuplicate } = await recordInboundMessage({
       tenantId: channel.tenant_id,
       conversationId: conversation.id,
@@ -229,6 +281,7 @@ async function processInboundWebhook(
         text: msg.text,
         mediaProviderId: msg.mediaUrl,
         mediaStorageKey: storedMediaKey,
+        ...(carouselReply ? { carouselCard: { index: carouselReply.cardNumber, button: carouselReply.button } } : {}),
         raw: msg.raw,
       },
       sentAt: msg.receivedAt,
@@ -238,6 +291,20 @@ async function processInboundWebhook(
     if (isDuplicate) {
       log.info(`[webhooks] Deduplicated incoming message (${msg.providerMessageId || (msg.raw as any)?.id}) — skipping flow trigger`);
       continue;
+    }
+
+    // Consent: STOP / START replies change the contact's opt-in state; any other first message from the customer
+    // counts as them opening the conversation. Flows still run, so a tenant can answer the keyword.
+    const optKeyword = msg.type === "text" ? parseOptKeyword(msg.text) : null;
+    if (optKeyword) {
+      await setContactOptIn(
+        channel.tenant_id,
+        contact.id,
+        optKeyword === "opt_out" ? "opted_out" : "opted_in",
+        "keyword"
+      );
+    } else {
+      await markOptedInFromInboundMessage(channel.tenant_id, contact.id);
     }
 
     if (msg.type === "order") {
@@ -284,8 +351,9 @@ async function processInboundWebhook(
       runFlowForConversation({
         tenantId: channel.tenant_id,
         conversationId: conversation.id,
-        defaultFlowId: channel.default_flow_id,
+        defaultFlowId: channel.default_flow_id || null,
         incomingText: msg.text,
+        carouselReply: carouselReply ?? undefined,
       }).catch((err) => {
         log.error(`[webhooks] Flow execution failed for conversation ${conversation.id}:`, err);
       });
@@ -293,6 +361,22 @@ async function processInboundWebhook(
   }
 
   return { status: 200 };
+}
+
+/**
+ * The exact bytes Meta signed. Re-serialising the parsed JSON can differ in whitespace and silently break signature
+ * checks, so a request without the captured raw body (not JSON) is refused instead.
+ */
+function requireRawBody(req: Request): string | null {
+  const { rawBody } = req as Request & { rawBody?: Buffer };
+  return rawBody ? rawBody.toString("utf8") : null;
+}
+
+/** Constant-time string comparison so the verify token can't be guessed byte by byte from response timing. */
+function safeEqual(received: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(received).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 /**
@@ -306,7 +390,7 @@ function handleWhatsAppVerification(req: any, res: any) {
 
   const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN;
 
-  if (mode === "subscribe" && token && verifyToken && token === verifyToken) {
+  if (mode === "subscribe" && typeof token === "string" && verifyToken && safeEqual(token, verifyToken)) {
     log.info("WhatsApp webhook verified successfully");
     return res.status(200).send(challenge);
   }
@@ -326,7 +410,8 @@ webhooksRouter.get("/whatsapp/:channelId", handleWhatsAppVerification);
 webhooksRouter.post(
   "/whatsapp",
   asyncHandler(async (req, res) => {
-    const rawBody = ((req as any).rawBody as Buffer | undefined)?.toString("utf8") ?? JSON.stringify(req.body);
+    const rawBody = requireRawBody(req);
+    if (rawBody === null) return res.sendStatus(400);
     const { status } = await processInboundWebhook(
       "whatsapp",
       undefined,
@@ -341,7 +426,8 @@ webhooksRouter.post(
 webhooksRouter.post(
   "/whatsapp/:channelId",
   asyncHandler(async (req, res) => {
-    const rawBody = ((req as any).rawBody as Buffer | undefined)?.toString("utf8") ?? JSON.stringify(req.body);
+    const rawBody = requireRawBody(req);
+    if (rawBody === null) return res.sendStatus(400);
     const { status } = await processInboundWebhook(
       "whatsapp",
       req.params.channelId,
