@@ -1,4 +1,4 @@
-import { assertChannelActive, getChannelWithCredentials } from "../channels/channels.service";
+import { assertChannelActive, Channel, getChannelWithCredentials } from "../channels/channels.service";
 import { ChannelSendError } from "../channels/send-error";
 import { claimCampaign, startDripCampaign, Campaign } from "./campaigns.service";
 import {
@@ -15,15 +15,19 @@ import {
   BroadcastDefinition,
   DripDefinition,
   FlowCampaignDefinition,
-  interpolate,
+  TemplateMessage,
   normalizeDripSteps,
 } from "./campaigns.types";
+import { assertMessagesSendable, collectTemplates } from "./campaign-launch-check";
 import { findOrCreateOpenConversation } from "../conversations/conversations.service";
 import { isContactOptedOut } from "../contacts/opt-in";
 import { OPTED_OUT_CODE, OPTED_OUT_MESSAGE, sendOutboundMessage } from "../messages/messages.service";
+import { interpolate } from "../../utils/interpolate";
+import { isUuid } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
 import { runFlowForConversation, FlowRunSkipReason } from "../flows/flow-engine-runner";
 import { getFlow } from "../flows/flows.service";
+import type { FlowDefinition } from "../flows/flows.types";
 import { mapCarouselCardTexts } from "../channels/carousel-send";
 import { syncRecipientWithMessageStatus } from "./campaign-delivery-sync";
 
@@ -49,7 +53,10 @@ const SKIP_REASON_LABELS: Record<FlowRunSkipReason, string> = {
  * Checks that the campaign can send at all, once, before it starts, resumes or retries. Throws a message for the
  * person who pressed the button.
  */
-export async function assertCampaignCanSend(tenantId: string, campaign: Campaign): Promise<void> {
+export async function assertCampaignCanSend(
+  tenantId: string,
+  campaign: Campaign
+): Promise<{ channel: Channel; flow: FlowDefinition | null }> {
   const channel = await getChannelWithCredentials(tenantId, campaign.channel_id);
   if (!channel) throw new Error("Channel not found");
   assertChannelActive(channel);
@@ -60,7 +67,31 @@ export async function assertCampaignCanSend(tenantId: string, campaign: Campaign
     if (!flow || flow.status !== "published") {
       throw new Error(`Flow ${flowId} is missing or not published. Please publish the flow before launching the campaign.`);
     }
+    return { channel, flow: flow.definition };
   }
+  return { channel, flow: null };
+}
+
+/**
+ * The checks of a first launch: also that WhatsApp would accept the messages. Resume and retry skip this part, so
+ * campaigns already running keep working as they were started.
+ */
+async function assertCanLaunch(tenantId: string, campaign: Campaign): Promise<void> {
+  const { channel, flow } = await assertCampaignCanSend(tenantId, campaign);
+  await assertMessagesSendable(campaign, channel, flow);
+}
+
+/**
+ * Why a campaign just saved could not be sent as it is, or null. Best effort, to warn while the person is still
+ * editing; the launch itself checks everything, including approval on Meta.
+ */
+export async function describeLaunchProblem(tenantId: string, campaign: Campaign): Promise<string | null> {
+  if (campaign.channel_type !== "whatsapp") return null;
+  const { flowId } = campaign.definition as Partial<FlowCampaignDefinition>;
+  const flow = isUuid(flowId) && campaign.type !== "drip" ? await getFlow(tenantId, flowId) : null;
+  if (flowId && flow?.status !== "published") return null; // the form already shows drafts as such
+  const collected = collectTemplates(campaign, flow?.definition ?? null);
+  return "problem" in collected ? collected.problem : null;
 }
 
 /**
@@ -69,7 +100,7 @@ export async function assertCampaignCanSend(tenantId: string, campaign: Campaign
  */
 export async function launchCampaign(tenantId: string, campaign: Campaign): Promise<{ queued: number } | null> {
   // First, so a campaign that cannot start stays a draft and can be sent once the problem is fixed.
-  await assertCampaignCanSend(tenantId, campaign);
+  await assertCanLaunch(tenantId, campaign);
   if (!(await claimCampaign(tenantId, campaign.id))) return null;
   return { queued: campaign.total_recipients ?? 0 };
 }
@@ -82,7 +113,7 @@ export async function launchCampaign(tenantId: string, campaign: Campaign): Prom
 export async function startDrip(tenantId: string, campaign: Campaign): Promise<{ scheduled: number } | null> {
   const normalized = normalizeDripSteps((campaign.definition as Partial<DripDefinition>).steps);
   if ("error" in normalized) throw new Error(normalized.error);
-  await assertCampaignCanSend(tenantId, campaign);
+  await assertCanLaunch(tenantId, { ...campaign, definition: { steps: normalized.steps } });
   return startDripCampaign({ tenantId, campaignId: campaign.id, steps: normalized.steps });
 }
 
@@ -148,12 +179,20 @@ async function sendFlow(target: SendTarget, conversationId: string, flowId: stri
 async function sendTemplate(
   target: SendTarget,
   conversationId: string,
-  definition: BroadcastDefinition
+  template: TemplateMessage
 ): Promise<string | undefined> {
   const variables = recipientVariables(target.recipient);
   const templateParams: Record<string, string> = {};
-  for (const [key, value] of Object.entries(definition.templateParams ?? {})) {
+  for (const [key, value] of Object.entries(template.params ?? {})) {
     templateParams[key] = interpolate(value, variables);
+  }
+  const headerValue = template.mediaStorageKey
+    ? template.headerValue
+    : template.headerValue && interpolate(template.headerValue, variables);
+  if (template.headerValue?.trim() && !headerValue?.trim()) {
+    throw Object.assign(new Error("Not sent: the template header is empty for this contact"), {
+      code: "MISSING_TEMPLATE_VALUE",
+    });
   }
 
   const message = await sendOutboundMessage({
@@ -161,22 +200,19 @@ async function sendTemplate(
     conversationId,
     purpose: "automated",
     type: "template",
-    templateName: definition.templateName,
-    templateLanguage: definition.templateLanguage || "en",
+    templateName: template.name,
+    templateLanguage: template.language || "en",
     templateParams,
-    headerType: definition.headerType,
+    headerType: template.headerType,
     // An uploaded header is signed fresh from its storage key on every send (sendOutboundMessage);
     // the URL saved at upload time expires, so a campaign sent days later would carry a dead link.
     // Without a stored file, a pasted URL / {{variable}} is filled in per recipient.
-    headerValue:
-      !definition.mediaStorageKey && definition.headerValue
-        ? interpolate(definition.headerValue, variables)
-        : definition.headerValue,
-    mediaStorageKey: definition.mediaStorageKey,
-    filename: definition.filename,
+    headerValue,
+    mediaStorageKey: template.mediaStorageKey,
+    filename: template.filename,
     // Carousel cards: {{name}}-style tokens are filled per recipient.
-    carouselCards: definition.carouselCards
-      ? mapCarouselCardTexts(definition.carouselCards, (value) => interpolate(value, variables))
+    carouselCards: template.carouselCards
+      ? mapCarouselCardTexts(template.carouselCards, (value) => interpolate(value, variables))
       : undefined,
   });
   return message.provider_message_id;
@@ -189,19 +225,32 @@ async function sendTemplate(
 async function sendCurrentMessage(target: SendTarget): Promise<string | undefined> {
   const { tenantId, channelId, recipient } = target;
   let text: string | undefined;
+  let template: TemplateMessage | undefined;
   if (recipient.campaign_type === "drip") {
     const step = (recipient.definition as DripDefinition).steps[recipient.current_step];
-    text = interpolate(step.text, recipientVariables(recipient));
-    // Meta rejects an empty text.body; fail with a reason an operator can act on instead.
-    if (!text.trim()) throw new Error(`Drip step ${recipient.current_step + 1} has no message text`);
+    template = step.template;
+    if (!template) {
+      text = interpolate(step.text ?? "", recipientVariables(recipient));
+      // Meta rejects an empty text.body; fail with a reason an operator can act on instead.
+      if (!text.trim()) throw new Error(`Drip step ${recipient.current_step + 1} has no message text`);
+    }
   }
 
   const conversation = await findOrCreateOpenConversation({ tenantId, contactId: recipient.contact_id, channelId });
 
+  if (template) return sendTemplate(target, conversation.id, template);
+
   if (text === undefined) {
     const definition = recipient.definition as BroadcastDefinition;
     if (definition.flowId) return sendFlow(target, conversation.id, definition.flowId);
-    if (definition.templateName) return sendTemplate(target, conversation.id, definition);
+    if (definition.templateName) {
+      return sendTemplate(target, conversation.id, {
+        ...definition,
+        name: definition.templateName,
+        language: definition.templateLanguage,
+        params: definition.templateParams,
+      });
+    }
     text = interpolate(definition.text || "", recipientVariables(recipient));
   }
 

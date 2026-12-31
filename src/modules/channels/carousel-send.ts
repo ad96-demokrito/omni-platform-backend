@@ -123,6 +123,25 @@ export function mapCarouselCardTexts(
   }));
 }
 
+/**
+ * The first template value that is empty, described for a person, or null. Meta refuses a message with an empty value,
+ * and a contact without a name or city easily produces one.
+ */
+export function findBlankTemplateValue(templateParams?: Record<string, string>, carouselCards?: unknown): string | null {
+  for (const [key, value] of Object.entries(templateParams ?? {})) {
+    if (!String(value ?? "").trim()) return `{{${key}}}`;
+  }
+  const cards = Array.isArray(carouselCards) ? (carouselCards as CarouselCardInput[]) : [];
+  for (const [i, card] of cards.entries()) {
+    const blank = (card?.bodyParams ?? []).findIndex((value) => !String(value ?? "").trim());
+    if (blank >= 0) return `{{${blank + 1}}} on card ${i + 1}`;
+    if (card?.buttons?.some((b) => b.subType === "url" && b.param !== undefined && !b.param.trim())) {
+      return `the link on card ${i + 1}`;
+    }
+  }
+  return null;
+}
+
 /** A stored file must belong to the tenant sending it. Throws a 400 error otherwise. */
 export function assertTenantOwnsCarouselMedia(tenantId: string, cards: CarouselCardInput[]): void {
   for (const card of cards) {

@@ -71,38 +71,68 @@ function normalizeMetaTemplate(raw: MetaTemplateRaw): WhatsAppTemplate {
 const TEMPLATE_HEALTH_FIELDS =
   "name,status,category,language,quality_score,rejected_reason,previous_category,correct_category";
 
+const TEMPLATE_PAGE_SIZE = 100;
+const TEMPLATE_MAX_PAGES = 20;
+const TEMPLATE_PAGE_TIMEOUT_MS = 15_000;
+
+/** Meta's own words for a failed request, without the raw body. */
+async function describeMetaError(response: Response): Promise<string> {
+  const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+  return body?.error?.message ? `Meta: ${body.error.message}` : `Meta API error (${response.status})`;
+}
+
+/**
+ * Reads every template of a WABA (paged, bounded, with a timeout). `complete` is false when the page cap was hit, so
+ * callers do not treat unseen templates as deleted.
+ */
+async function fetchTemplatePages(
+  wabaId: string,
+  accessToken: string,
+  apiBaseUrl: string,
+  fields: string
+): Promise<{ templates: WhatsAppTemplate[]; complete: boolean }> {
+  const templates: WhatsAppTemplate[] = [];
+  let url: string | null =
+    `${apiBaseUrl}/${wabaId}/message_templates?fields=${fields}&limit=${TEMPLATE_PAGE_SIZE}`;
+
+  for (let page = 0; page < TEMPLATE_MAX_PAGES && url; page += 1) {
+    const response: Response = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(TEMPLATE_PAGE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(await describeMetaError(response));
+    const body = (await response.json()) as { data?: MetaTemplateRaw[]; paging?: { next?: string } };
+    for (const raw of body.data ?? []) {
+      if (raw?.name && raw.language) templates.push(normalizeMetaTemplate(raw));
+    }
+    // The bearer token is sent to the next page, so only follow links that stay on the Graph API's own origin.
+    const next: string | null = body.paging?.next ?? null;
+    url = next && new URL(next).origin === new URL(apiBaseUrl).origin ? next : null;
+    if (next && !url) return { templates, complete: false };
+  }
+  return { templates, complete: url === null };
+}
+
 /**
  * Every call needs the tenant's own WABA id + access token (from their
  * channel credentials) — templates are submitted and approved per-WABA,
  * not globally. This is the Tech Provider difference: a Solution Partner
  * customer wouldn't call the Graph API directly for this at all.
  */
+export function listAllTemplates(
+  wabaId: string,
+  accessToken: string,
+  apiBaseUrl: string
+): Promise<{ templates: WhatsAppTemplate[]; complete: boolean }> {
+  return fetchTemplatePages(wabaId, accessToken, apiBaseUrl, `${TEMPLATE_HEALTH_FIELDS},components`);
+}
+
 export async function listTemplates(
   wabaId: string,
   accessToken: string,
   apiBaseUrl: string
 ): Promise<WhatsAppTemplate[]> {
-  const url = `${apiBaseUrl}/${wabaId}/message_templates?fields=${TEMPLATE_HEALTH_FIELDS},components`;
-  console.log(`[Templates] Fetching message templates from Meta WABA: ${wabaId}...`);
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!response.ok) {
-    const errText = await response.text();
-    console.error(`[Templates] Meta API returned ${response.status} for WABA ${wabaId}:`, errText);
-    let errMsg = `Meta API error (${response.status})`;
-    try {
-      const errJson = JSON.parse(errText);
-      if (errJson?.error?.message) {
-        errMsg = `Meta: ${errJson.error.message}`;
-      }
-    } catch {
-      errMsg = `Failed to list templates (${response.status}): ${errText}`;
-    }
-    throw new Error(errMsg);
-  }
-  const data = (await response.json()) as { data?: MetaTemplateRaw[] };
-  return (data.data ?? []).map(normalizeMetaTemplate);
+  return (await listAllTemplates(wabaId, accessToken, apiBaseUrl)).templates;
 }
 
 /** One template's health as Meta reports it, without the (large) components. */
@@ -116,52 +146,25 @@ export interface TemplateHealthSnapshot {
   rejectedReason: string | null;
 }
 
-const TEMPLATE_HEALTH_PAGE_SIZE = 100;
-const TEMPLATE_HEALTH_MAX_PAGES = 20;
-
-/**
- * Reads status, quality score and category of every template of a WABA (paged, bounded, with a timeout).
- * `complete` is false when the page cap was hit, so callers do not treat unseen templates as deleted.
- */
+/** Status, quality score and category of every template of a WABA. See fetchTemplatePages for `complete`. */
 export async function listTemplateHealth(
   wabaId: string,
   accessToken: string,
   apiBaseUrl: string
 ): Promise<{ templates: TemplateHealthSnapshot[]; complete: boolean }> {
-  const templates: TemplateHealthSnapshot[] = [];
-  let url: string | null =
-    `${apiBaseUrl}/${wabaId}/message_templates?fields=${TEMPLATE_HEALTH_FIELDS}` +
-    `&limit=${TEMPLATE_HEALTH_PAGE_SIZE}`;
-
-  for (let page = 0; page < TEMPLATE_HEALTH_MAX_PAGES && url; page += 1) {
-    const response: Response = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) throw new Error(`Meta template health request failed (${response.status})`);
-    const body = (await response.json()) as {
-      data?: MetaTemplateRaw[];
-      paging?: { next?: string };
-    };
-    for (const raw of body.data ?? []) {
-      if (!raw?.name || !raw.language) continue;
-      const template = normalizeMetaTemplate(raw);
-      templates.push({
-        id: raw.id ?? null,
-        name: template.name,
-        language: template.language,
-        category: template.category ?? null,
-        status: template.status ?? null,
-        qualityScore: template.quality_score ?? null,
-        rejectedReason: template.rejected_reason ?? null,
-      });
-    }
-    // The bearer token is sent to the next page, so only follow links that stay on the Graph API's own origin.
-    const next = body.paging?.next ?? null;
-    url = next && new URL(next).origin === new URL(apiBaseUrl).origin ? next : null;
-    if (next && !url) return { templates, complete: false };
-  }
-  return { templates, complete: url === null };
+  const { templates, complete } = await fetchTemplatePages(wabaId, accessToken, apiBaseUrl, TEMPLATE_HEALTH_FIELDS);
+  return {
+    complete,
+    templates: templates.map((template) => ({
+      id: template.id ?? null,
+      name: template.name,
+      language: template.language,
+      category: template.category ?? null,
+      status: template.status ?? null,
+      qualityScore: template.quality_score ?? null,
+      rejectedReason: template.rejected_reason ?? null,
+    })),
+  };
 }
 
 interface MetaUploadContext {

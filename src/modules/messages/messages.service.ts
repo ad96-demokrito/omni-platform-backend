@@ -15,7 +15,7 @@ import { getAdapter } from "../channels/channel-registry";
 import { ChannelSendError } from "../channels/send-error";
 import { resolveHeaderMediaUrl } from "../../db/object-storage";
 import type { OutboundCarouselCard } from "../channels/adapters/channel-adapter.interface";
-import { CarouselCardInput, prepareCarouselForSend } from "../channels/carousel-send";
+import { CarouselCardInput, findBlankTemplateValue, prepareCarouselForSend } from "../channels/carousel-send";
 import {
   isSafeMediaKey,
   keyFromMediaUrl,
@@ -403,6 +403,13 @@ export async function sendOutboundMessage(params: {
   if (type === "template") {
     // Send WhatsApp template message
     if (!templateName) throw new Error("templateName is required for template messages");
+    const blankValue = findBlankTemplateValue(templateParams, carouselCards);
+    if (blankValue) {
+      throw Object.assign(new Error(`Not sent: the template value ${blankValue} is empty for this contact`), {
+        status: 422,
+        code: "MISSING_TEMPLATE_VALUE",
+      });
+    }
     const resolvedHeaderValue = await resolveHeaderMediaUrl(mediaStorageKey, headerValue);
     let outboundCarouselCards: OutboundCarouselCard[] | undefined;
     if (carouselCards !== undefined && carouselCards !== null) {

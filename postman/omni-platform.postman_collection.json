@@ -1992,6 +1992,39 @@
       "description": "Run folder 3+4 first so {{contactId}} is populated.",
       "item": [
         {
+          "name": "Count Campaign Audience",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/audience",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "audience"
+              ]
+            },
+            "description": "Owner/admin. Answers { total, optedIn, unknown, optedOut } without creating anything. 404 for a channel of another workspace.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"channelId\": \"{{whatsappChannelId}}\",\n  \"audience\": {\n    \"mode\": \"tags\",\n    \"tags\": [\n      \"vip\"\n    ]\n  }\n}"
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Create Broadcast Campaign",
           "request": {
             "method": "POST",
@@ -2015,10 +2048,10 @@
                 "campaigns"
               ]
             },
-            "description": "Sending will actually call the WhatsApp adapter's send() against the real (test) credentials — expect this to fail unless credentials.accessToken/phoneNumberId are real or apiBaseUrl is pointed at a mock. That failure is expected and fine for this test pass.",
+            "description": "Owner/admin. audience is { mode: \"all\" }, { mode: \"tags\", tags } or { mode: \"manual\", contactIds }. Older callers may send contactIds or tags instead; an empty contactIds without tags answers 400. {{name|there}} writes \"there\" when the name is empty. The answer has launch_problem when the draft could not be sent as it is.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"channelId\": \"{{whatsappChannelId}}\",\n  \"name\": \"Postman test broadcast\",\n  \"type\": \"broadcast\",\n  \"contactIds\": [\n    \"{{contactId}}\"\n  ],\n  \"definition\": {\n    \"text\": \"Hi {{name}}, this is a test broadcast from Postman!\"\n  }\n}"
+              "raw": "{\n  \"channelId\": \"{{whatsappChannelId}}\",\n  \"name\": \"Postman test broadcast\",\n  \"type\": \"broadcast\",\n  \"audience\": {\n    \"mode\": \"manual\",\n    \"contactIds\": [\n      \"{{contactId}}\"\n    ]\n  },\n  \"definition\": {\n    \"templateName\": \"your_approved_template\",\n    \"templateLanguage\": \"en\",\n    \"templateParams\": {\n      \"1\": \"{{name|there}}\"\n    }\n  }\n}"
             }
           },
           "response": [],
@@ -2282,10 +2315,10 @@
                 "campaigns"
               ]
             },
-            "description": "Drip steps send automatically via the scheduler in src/index.ts (see DRIP_POLL_INTERVAL_MS) — no manual 'send' call, unlike broadcasts.",
+            "description": "Owner/admin. Each step holds a template or a text. A WhatsApp drip can only be started when every step is an approved template. Start it with Send Broadcast Campaign.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"channelId\": \"{{whatsappChannelId}}\",\n  \"name\": \"Postman test drip\",\n  \"type\": \"drip\",\n  \"contactIds\": [\n    \"{{contactId}}\"\n  ],\n  \"definition\": {\n    \"steps\": [\n      {\n        \"delayHours\": 0,\n        \"text\": \"Welcome {{name}}!\"\n      },\n      {\n        \"delayHours\": 24,\n        \"text\": \"Checking in, {{name}}\"\n      }\n    ]\n  }\n}"
+              "raw": "{\n  \"channelId\": \"{{whatsappChannelId}}\",\n  \"name\": \"Postman test drip\",\n  \"type\": \"drip\",\n  \"audience\": {\n    \"mode\": \"manual\",\n    \"contactIds\": [\n      \"{{contactId}}\"\n    ]\n  },\n  \"definition\": {\n    \"steps\": [\n      {\n        \"delayHours\": 0,\n        \"template\": {\n          \"name\": \"your_approved_template\",\n          \"language\": \"en\",\n          \"params\": {\n            \"1\": \"{{name|there}}\"\n          }\n        }\n      },\n      {\n        \"delayHours\": 24,\n        \"template\": {\n          \"name\": \"your_approved_template\",\n          \"language\": \"en\",\n          \"params\": {\n            \"1\": \"{{name|there}}\"\n          }\n        }\n      }\n    ]\n  }\n}"
             }
           },
           "response": [],

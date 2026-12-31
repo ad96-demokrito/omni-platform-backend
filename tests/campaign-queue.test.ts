@@ -171,7 +171,7 @@ describe("sending from the queue (S2)", () => {
     await api.inbound(workspace, contact, { type: "text", text: { body: "Hello" } });
     const id = await createCampaign([contact], {
       type: "drip",
-      definition: { steps: [{ delayHours: 0, text: "One" }, { delayHours: 2, text: "Two" }] },
+      definition: { steps: [{ delayHours: 0, template: { name: "one", language: "en" } }, { delayHours: 2, template: { name: "two", language: "en" } }] },
     });
     expect((await act(id, "send")).body).toMatchObject({ started: true, scheduled: 1 });
 
@@ -181,7 +181,7 @@ describe("sending from the queue (S2)", () => {
 
     await makeDue(id);
     await runCampaignWorker(workspace);
-    expect(sentTo(contact.phone).map((m) => m.text)).toEqual(["One", "Two"]);
+    expect(sentTo(contact.phone).map((m) => m.templateName)).toEqual(["one", "two"]);
     expect(await statusOf(id)).toBe("completed");
   });
 });
@@ -244,7 +244,7 @@ describe("send errors (S11)", () => {
   const twoMessageFlow: FlowDefinition = {
     entryNodeId: "a",
     nodes: [
-      { id: "a", type: "message", text: "First", next: "b" },
+      { id: "a", type: "template", templateName: "first", next: "b" },
       { id: "b", type: "message", text: "Second", next: "end" },
       { id: "end", type: "end" },
     ],
@@ -259,8 +259,8 @@ describe("send errors (S11)", () => {
     const [early, late] = contacts;
     const id = await launch(contacts, { type: "flow", definition: { flowId } });
     onSend((message) => {
-      const refusedAt = message.toExternalContactId === early.phone ? "First" : "Second";
-      if (message.text === refusedAt) {
+      const refusedAt = message.toExternalContactId === early.phone ? "first" : "Second";
+      if ((message.templateName ?? message.text) === refusedAt) {
         throw new ChannelSendError("wait", { outcome: "retryable", providerCode: "131056" });
       }
     });
@@ -270,12 +270,12 @@ describe("send errors (S11)", () => {
       { status: "failed", error_code: "PARTIALLY_SENT" },
       { status: "pending", error_code: "131056" },
     ]);
-    expect(sentTo(late.phone).map((m) => m.text)).toEqual(["First"]);
+    expect(sentTo(late.phone).map((m) => m.templateName)).toEqual(["first"]);
 
     onSend(() => undefined);
     await makeDue(id);
     await runCampaignWorker(workspace);
-    expect(sentTo(early.phone).map((m) => m.text)).toEqual(["First", "Second"]);
+    expect(sentTo(early.phone).map((m) => m.templateName ?? m.text)).toEqual(["first", "Second"]);
     expect((await act(id, "retry-failed")).status).toBe(409);
   });
 });

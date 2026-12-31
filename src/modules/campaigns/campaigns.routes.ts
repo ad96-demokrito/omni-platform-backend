@@ -11,10 +11,11 @@ import {
   getCampaignAnalytics,
   getCampaignConsentSummary,
 } from "./campaigns.service";
-import { assertCampaignCanSend, launchCampaign, startDrip } from "./campaign-sender";
+import { assertCampaignCanSend, describeLaunchProblem, launchCampaign, startDrip } from "./campaign-sender";
 import { cancelCampaign, pauseCampaign, resumeCampaign, retryFailedRecipients } from "./campaign-queue";
 import { wakeCampaignWorker } from "./campaign-worker";
 import { httpError, isUuid } from "../../utils/http-error";
+import { parseAudience, summarizeAudience } from "./campaign-audience";
 import { DripStep, normalizeDripSteps } from "./campaigns.types";
 import {
   getCampaignExportData,
@@ -27,6 +28,7 @@ import {
   assertTenantOwnsCarouselMedia,
   normalizeCarouselCards,
 } from "../channels/carousel-send";
+import { getChannelWithCredentials } from "../channels/channels.service";
 import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 
 const XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -122,16 +124,36 @@ campaignsRouter.delete(
 );
 
 /**
+ * Who an audience rule reaches right now, before the campaign exists.
+ * Body: { channelId, audience } as in POST /. Answers { total, optedIn, unknown, optedOut }.
+ */
+campaignsRouter.post(
+  "/audience",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const { channelId, audience } = req.body || {};
+    if (audience === undefined) throw httpError(400, "audience is required");
+    const rule = parseAudience({ audience });
+    const channel = isUuid(channelId) ? await getChannelWithCredentials(req.auth!.tenantId, channelId) : null;
+    if (!channel) throw httpError(404, "Channel not found");
+    res.json(await summarizeAudience(req.auth!.tenantId, channelId, rule));
+  })
+);
+
+/**
  * Body shape:
- *   broadcast: { channelId, name, type: "broadcast", tags?: string[], contactIds?: string[], definition: { text, tags? } }
- *   flow:      { channelId, name, type: "flow", tags?: string[], contactIds?: string[], definition: { flowId, tags? } }
- *   drip:      { channelId, name, type: "drip", tags?: string[], contactIds?: string[], definition: { steps: [{ delayHours, text }, ...] } }
+ *   broadcast: { channelId, name, type: "broadcast", audience, definition: { text } or { templateName, ... } }
+ *   flow:      { channelId, name, type: "flow", audience, definition: { flowId } }
+ *   drip:      { channelId, name, type: "drip", audience, definition: { steps: [{ delayHours, text | template }, ...] } }
+ * audience: { mode: "all" } | { mode: "tags", tags } | { mode: "manual", contactIds }
+ *   Older callers may send `contactIds` or `tags` instead; with neither, every contact of the channel is targeted.
+ * The answer carries `launch_problem` when the saved draft could not be sent as it is.
  */
 campaignsRouter.post(
   "/",
   requireRole("owner", "admin"),
   asyncHandler(async (req: AuthedRequest, res: Response) => {
-    const { channelId, name, type, contactIds, tags, definition } = req.body || {};
+    const { channelId, name, type, contactIds, definition } = req.body || {};
 
     if (!channelId || !name || !type) {
       return res.status(400).json({ error: "channelId, name, and type are required" });
@@ -162,6 +184,10 @@ campaignsRouter.post(
       const normalized = normalizeDripSteps(definition?.steps);
       if ("error" in normalized) return res.status(400).json({ error: normalized.error });
       dripSteps = normalized.steps;
+      const foreignMedia = dripSteps.some(
+        ({ template }) => template?.mediaStorageKey && !tenantOwnsKey(req.auth!.tenantId, template.mediaStorageKey)
+      );
+      if (foreignMedia) return res.status(400).json({ error: "Invalid media reference" });
     }
 
     // Uploaded template media is read from object storage by key: it must be this tenant's own file.
@@ -181,6 +207,12 @@ campaignsRouter.post(
       }
     }
 
+    const audience = parseAudience({
+      audience: req.body.audience,
+      contactIds,
+      tags: req.body.tags ?? definition?.tags,
+    });
+
     const mergedDefinition = {
       ...definition,
       ...(carouselCards ? { carouselCards } : {}),
@@ -188,7 +220,8 @@ campaignsRouter.post(
       ...(type === "flow" && req.body.flowId ? { flowId: req.body.flowId } : {}),
       ...(type === "broadcast" && req.body.message ? { text: req.body.message } : {}),
       ...(type === "broadcast" && req.body.templateName ? { templateName: req.body.templateName } : {}),
-      ...(tags ? { tags } : {}),
+      // Shown on the campaign page.
+      tags: audience.mode === "tags" ? audience.tags : undefined,
     };
 
     try {
@@ -198,10 +231,10 @@ campaignsRouter.post(
         name,
         type,
         definition: mergedDefinition,
-        contactIds,
-        tags,
+        audience,
       });
-      res.status(201).json(campaign);
+      const launchProblem = await describeLaunchProblem(req.auth!.tenantId, campaign);
+      res.status(201).json(launchProblem ? { ...campaign, launch_problem: launchProblem } : campaign);
     } catch (err: any) {
       if (err?.code === "23503") {
         return res.status(400).json({

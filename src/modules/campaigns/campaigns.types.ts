@@ -1,4 +1,5 @@
 import type { CarouselCardInput } from "../channels/carousel-send";
+import { isSafeMediaKey } from "../media/media.service";
 
 export interface BroadcastDefinition {
   text?: string; // supports {{name}} interpolation against the contact's name
@@ -20,9 +21,24 @@ export interface FlowCampaignDefinition {
   tags?: string[];
 }
 
+/** An approved WhatsApp template and the values to fill it with; values can use {{name}} or {{name|there}}. */
+export interface TemplateMessage {
+  name: string;
+  language?: string;
+  /** Body values by variable number: { "1": "{{name|there}}" } */
+  params?: Record<string, string>;
+  headerType?: "TEXT" | "IMAGE" | "DOCUMENT" | "VIDEO";
+  headerValue?: string;
+  mediaStorageKey?: string;
+  filename?: string;
+  carouselCards?: CarouselCardInput[];
+}
+
+/** Holds either `text` or `template`. WhatsApp drips can only be launched with templates. */
 export interface DripStep {
   delayHours: number; // hours after the PREVIOUS step (0 for the first step = send immediately)
-  text: string;
+  text?: string;
+  template?: TemplateMessage;
 }
 
 export interface DripDefinition {
@@ -32,10 +48,58 @@ export interface DripDefinition {
 export const DRIP_MAX_STEPS = 50;
 export const DRIP_MAX_DELAY_HOURS = 24 * 365;
 export const DRIP_MAX_TEXT_LENGTH = 4096;
+const MAX_TEMPLATE_PARAMS = 50;
+const MAX_TEMPLATE_VALUE_LENGTH = 1024;
+const TEMPLATE_NAME_PATTERN = /^[a-z0-9_]{1,512}$/;
+const TEMPLATE_LANGUAGE_PATTERN = /^[a-z]{2,3}(_[A-Za-z0-9]{2,4})?$/;
+const HEADER_TYPES = ["TEXT", "IMAGE", "DOCUMENT", "VIDEO"] as const;
+
+const isText = (value: unknown, maxLength: number): value is string =>
+  typeof value === "string" && value.length <= maxLength;
+
+/** Validates the template of a drip step. Whether Meta approved it is checked at launch. */
+function normalizeStepTemplate(raw: unknown): TemplateMessage | { error: string } {
+  if (typeof raw !== "object" || raw === null) return { error: "has an invalid template" };
+  const { name, language, params, headerType, headerValue, mediaStorageKey, filename } = raw as Record<string, unknown>;
+  if (typeof name !== "string" || !TEMPLATE_NAME_PATTERN.test(name)) return { error: "has an invalid template name" };
+  if (typeof language !== "string" || !TEMPLATE_LANGUAGE_PATTERN.test(language)) {
+    return { error: "has an invalid template language" };
+  }
+
+  const template: TemplateMessage = { name, language };
+  if (params !== undefined) {
+    const entries = typeof params === "object" && params !== null ? Object.entries(params) : null;
+    if (
+      !entries ||
+      entries.length > MAX_TEMPLATE_PARAMS ||
+      !entries.every(([key, value]) => /^\d{1,2}$/.test(key) && isText(value, MAX_TEMPLATE_VALUE_LENGTH))
+    ) {
+      return { error: "has invalid template values" };
+    }
+    template.params = Object.fromEntries(entries) as Record<string, string>;
+  }
+  if (headerType !== undefined) {
+    if (!(HEADER_TYPES as readonly unknown[]).includes(headerType)) return { error: "has an invalid header type" };
+    template.headerType = headerType as TemplateMessage["headerType"];
+  }
+  if (headerValue !== undefined) {
+    if (!isText(headerValue, 2000)) return { error: "has an invalid header" };
+    template.headerValue = headerValue;
+  }
+  if (mediaStorageKey !== undefined) {
+    if (!isSafeMediaKey(mediaStorageKey)) return { error: "has an invalid media reference" };
+    template.mediaStorageKey = mediaStorageKey as string;
+  }
+  if (filename !== undefined) {
+    if (!isText(filename, 255)) return { error: "has an invalid file name" };
+    template.filename = filename;
+  }
+  return template;
+}
 
 /**
  * Validates drip steps from an API payload or a stored definition and reduces them to the
- * canonical `{ delayHours, text }` shape. The create form used to send the text under `message`,
+ * canonical `{ delayHours, text }` or `{ delayHours, template }` shape. The create form used to send the text under `message`,
  * so that legacy key is accepted and mapped to `text`.
  */
 export function normalizeDripSteps(rawSteps: unknown): { steps: DripStep[] } | { error: string } {
@@ -53,10 +117,10 @@ export function normalizeDripSteps(rawSteps: unknown): { steps: DripStep[] } | {
     if (typeof raw !== "object" || raw === null) {
       return { error: `Drip step ${stepNumber} is invalid` };
     }
-    const { text, message, delayHours } = raw as Record<string, unknown>;
+    const { text, message, delayHours, template: rawTemplate } = raw as Record<string, unknown>;
 
     const body = typeof text === "string" ? text : typeof message === "string" ? message : "";
-    if (!body.trim()) {
+    if (rawTemplate === undefined && !body.trim()) {
       return { error: `Drip step ${stepNumber} needs message text` };
     }
     if (body.length > DRIP_MAX_TEXT_LENGTH) {
@@ -70,20 +134,13 @@ export function normalizeDripSteps(rawSteps: unknown): { steps: DripStep[] } | {
       };
     }
 
-    steps.push({ delayHours: delay, text: body.trim() });
+    if (rawTemplate !== undefined) {
+      const template = normalizeStepTemplate(rawTemplate);
+      if ("error" in template) return { error: `Drip step ${stepNumber} ${template.error}` };
+      steps.push({ delayHours: delay, template });
+    } else {
+      steps.push({ delayHours: delay, text: body.trim() });
+    }
   }
   return { steps };
-}
-
-export function interpolate(template: string, vars: Record<string, any>): string {
-  if (!template || typeof template !== "string") return "";
-  return template.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_match, path) => {
-    const parts = path.split(".");
-    let curr: any = vars;
-    for (const part of parts) {
-      if (curr === undefined || curr === null) return "";
-      curr = curr[part];
-    }
-    return curr !== undefined && curr !== null ? String(curr) : "";
-  });
 }

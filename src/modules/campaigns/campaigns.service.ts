@@ -1,6 +1,6 @@
 import { query, queryOne, withTransaction } from "../../db/pool";
 import { BroadcastDefinition, DripDefinition, DripStep, FlowCampaignDefinition } from "./campaigns.types";
-import { getContactIdsByFilter } from "../contacts/contacts.service";
+import { audienceCondition, CampaignAudience } from "./campaign-audience";
 import { getDripSchedulerStatus } from "./drip-scheduler-status";
 import { httpError, isUuid } from "../../utils/http-error";
 
@@ -53,10 +53,8 @@ export interface CampaignRecipient {
 }
 
 /**
- * Creates the campaign plus one campaign_recipients row per targeted contact.
- * Audience can be supplied as an explicit contactIds array OR resolved dynamically
- * via tag / channel filtering. Every recipient must be a contact of this workspace and channel:
- * one id that is not rejects the whole campaign.
+ * Creates the campaign plus one campaign_recipients row per contact of the audience. Every recipient is a contact of
+ * this workspace and channel: one manually chosen id that is not rejects the whole campaign.
  */
 export async function createCampaign(params: {
   tenantId: string;
@@ -64,29 +62,13 @@ export async function createCampaign(params: {
   name: string;
   type: "broadcast" | "drip" | "flow";
   definition: BroadcastDefinition | DripDefinition | FlowCampaignDefinition;
-  contactIds?: string[];
-  tags?: string[];
+  audience: CampaignAudience;
 }): Promise<Campaign> {
-  const { tenantId, channelId, name, type, definition, tags } = params;
-  let contactIds = params.contactIds || [];
-  if (!Array.isArray(contactIds) || !contactIds.every(isUuid)) {
-    throw httpError(400, "contactIds must be a list of valid contacts");
-  }
+  const { tenantId, channelId, name, type, definition, audience } = params;
   if (!isUuid(channelId)) throw httpError(400, "Channel not found");
 
-  // If no explicit contact IDs are given, resolve from audience tags
-  if (contactIds.length === 0) {
-    const audienceTags = tags || (definition as any)?.tags;
-    contactIds = await getContactIdsByFilter(tenantId, { channelId, tags: audienceTags });
-  }
-  const uniqueContactIds = [...new Set(contactIds.map((id) => id.toLowerCase()))];
-
-  if (contactIds.length === 0) {
-    throw new Error("No contacts match the specified audience criteria or tag filter");
-  }
-
   return withTransaction(async (client) => {
-    const channel = await client.query("SELECT 1 FROM channels WHERE id = $1 AND tenant_id = $2", [
+    const channel = await client.query<{ type: string }>("SELECT type FROM channels WHERE id = $1 AND tenant_id = $2", [
       channelId,
       tenantId,
     ]);
@@ -99,17 +81,23 @@ export async function createCampaign(params: {
     );
     const campaign = campaignResult.rows[0] as Campaign;
 
+    const values: unknown[] = [campaign.id];
+    const where = audienceCondition(audience, { tenantId, channelId }, values);
     const inserted = await client.query(
       `INSERT INTO campaign_recipients (campaign_id, contact_id, next_send_at)
-       SELECT $1, id, now() FROM contacts
-       WHERE tenant_id = $2 AND channel_id = $3 AND id = ANY($4::uuid[])`,
-      [campaign.id, tenantId, channelId, uniqueContactIds]
+       SELECT $1, id, now() FROM contacts WHERE ${where}`,
+      values
     );
-    if (inserted.rowCount !== uniqueContactIds.length) {
+    const recipients = inserted.rowCount ?? 0;
+    if (audience.mode === "manual" && recipients !== audience.contactIds.length) {
       throw httpError(400, "Some contacts do not belong to this workspace and channel");
     }
+    if (recipients === 0) {
+      throw httpError(400, "No contacts match the specified audience criteria or tag filter");
+    }
 
-    campaign.total_recipients = uniqueContactIds.length;
+    campaign.channel_type = channel.rows[0].type;
+    campaign.total_recipients = recipients;
     campaign.sent_count = 0;
     campaign.failed_count = 0;
 

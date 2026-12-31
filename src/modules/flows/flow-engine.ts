@@ -1,3 +1,4 @@
+import { interpolate } from "../../utils/interpolate";
 import {
   FlowDefinition,
   FlowNode,
@@ -67,23 +68,6 @@ function getNode(def: FlowDefinition, id: string): FlowNode | undefined {
   return def.nodes.find((n) => n.id === id);
 }
 
-/**
- * Variable interpolation with support for nested object paths (e.g. {{ contact.name }})
- * and whitespace tolerance.
- */
-export function interpolate(template: string, vars: Record<string, any>): string {
-  if (!template || typeof template !== "string") return "";
-  return template.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_match, path) => {
-    const parts = path.split(".");
-    let curr: any = vars;
-    for (const part of parts) {
-      if (curr === undefined || curr === null) return "";
-      curr = curr[part];
-    }
-    return curr !== undefined && curr !== null ? String(curr) : "";
-  });
-}
-
 function convertDurationToSeconds(duration: number, unit?: string): number {
   switch (unit) {
     case "minutes":
@@ -116,7 +100,7 @@ function isDeliveryWaitingNode(node: FlowNode): boolean {
 /**
  * Resolves the next node pointer from ports, status hooks, or default next.
  */
-function resolvePortNext(node: FlowNode, portId: "continue" | "delivered" | "failed" | string): string | null {
+export function resolvePortNext(node: FlowNode, portId: "continue" | "delivered" | "failed" | string): string | null {
   if (portId === "delivered") {
     if ((node as any).onDelivered) return (node as any).onDelivered;
     const foundPort = (node as any).ports?.find((p: any) => p.id === "delivered");

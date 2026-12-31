@@ -201,11 +201,11 @@ describe("STOP during a campaign (S5)", () => {
     await api.inbound(workspace, contact, { type: "text", text: { body: "Hello" } });
     const id = await createCampaign([contact], {
       type: "drip",
-      definition: { steps: [{ delayHours: 0, text: "One" }, { delayHours: 1, text: "Two" }] },
+      definition: { steps: [{ delayHours: 0, template: { name: "one", language: "en" } }, { delayHours: 1, template: { name: "two", language: "en" } }] },
     });
     await send(id);
     await runCampaignWorker(workspace);
-    expect(sentTo(contact.phone).map((m) => m.text)).toEqual(["One"]);
+    expect(sentTo(contact.phone).map((m) => m.templateName)).toEqual(["one"]);
 
     await api.inbound(workspace, contact, stopTyped);
     await query("UPDATE campaign_recipients SET next_send_at = now() WHERE campaign_id = $1", [id]);

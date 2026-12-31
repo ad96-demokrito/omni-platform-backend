@@ -491,7 +491,7 @@ export async function listContacts(
   const sql = `
     SELECT * FROM contacts
     WHERE ${where}
-    ORDER BY created_at DESC
+    ORDER BY created_at DESC, id
     LIMIT $${params.length - 1} OFFSET $${params.length}
   `;
 
@@ -561,39 +561,6 @@ export async function countContactsByFilter(
   );
 
   return result ? parseInt(result.count, 10) : 0;
-}
-
-/** Fetch contact IDs matching audience criteria (for campaign creation) */
-export async function getContactIdsByFilter(
-  tenantId: string,
-  filter: {
-    channelId?: string;
-    tags?: string[];
-  } = {}
-): Promise<string[]> {
-  const { channelId, tags } = filter;
-  const conditions: string[] = ["tenant_id = $1"];
-  const params: any[] = [tenantId];
-
-  if (channelId) {
-    params.push(channelId);
-    conditions.push(`channel_id = $${params.length}`);
-  }
-
-  if (tags && tags.length > 0) {
-    const cleanTags = normalizeTags(tags);
-    if (cleanTags.length > 0) {
-      params.push(cleanTags);
-      conditions.push(`attributes->'tags' ?| $${params.length}`);
-    }
-  }
-
-  const rows = await query<{ id: string }>(
-    `SELECT id FROM contacts WHERE ${conditions.join(" AND ")} ORDER BY created_at DESC`,
-    params
-  );
-
-  return rows.map((r) => r.id);
 }
 
 /** Bulk Import contacts from parsed rows */
