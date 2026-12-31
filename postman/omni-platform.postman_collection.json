@@ -2707,7 +2707,7 @@
                 "templates"
               ]
             },
-            "description": "",
+            "description": "A media header sample is a mediaStorageKey from POST /api/media/upload, or a link in example.header_handle. A file of another workspace gives 404; a link to a private address, or one that cannot be opened, gives 400.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"postman_test_template\",\n  \"language\": \"en_US\",\n  \"category\": \"UTILITY\",\n  \"components\": [\n    {\n      \"type\": \"BODY\",\n      \"text\": \"Your order {{1}} has shipped\"\n    }\n  ]\n}"

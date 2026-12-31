@@ -1,4 +1,10 @@
 import { getMediaObject } from "../../db/object-storage";
+import { httpError } from "../../utils/http-error";
+import { downloadPublicFile } from "../../utils/public-download";
+import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
+
+/** Same limit as an uploaded file (media.routes.ts). */
+const MAX_SAMPLE_BYTES = 100 * 1024 * 1024;
 
 /**
  * Meta only accepts a template header example as a handle from its Resumable Upload API —
@@ -14,17 +20,34 @@ async function readBody(body: any): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-/** Loads the header file from object storage (by key), or by downloading a public URL. */
+/** The object-storage key in one of our own `/api/media/file?key=…` links, if the header sample is such a link. */
+export function storageKeyFromSource(source: unknown): string | undefined {
+  if (typeof source !== "string" || !source.startsWith("/api/media/file")) return undefined;
+  return new URL(source, "http://local").searchParams.get("key") || undefined;
+}
+
+function filenameOf(url: URL): string {
+  const last = url.pathname.split("/").pop() || "header";
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last; // a stray % in the link; the raw name is good enough
+  }
+}
+
+/**
+ * Loads the header file from object storage (by key), or by downloading a public URL. Both come from the customer, so
+ * the key must be this tenant's own and the URL must not lead into our network.
+ */
 async function loadHeaderFile(
+  tenantId: string,
   mediaStorageKey: string | undefined,
   source: string | undefined
 ): Promise<{ bytes: Buffer; contentType: string; filename: string }> {
-  let key = mediaStorageKey;
-  if (!key && source?.startsWith("/api/media/file")) {
-    key = new URL(source, "http://local").searchParams.get("key") || undefined;
-  }
+  const key = mediaStorageKey || storageKeyFromSource(source);
 
   if (key) {
+    if (!isSafeMediaKey(key) || !tenantOwnsKey(tenantId, key)) throw httpError(404, "Media file not found");
     const obj = await getMediaObject(key);
     return {
       bytes: await readBody(obj.body),
@@ -34,11 +57,8 @@ async function loadHeaderFile(
   }
 
   if (source && /^https?:\/\//i.test(source)) {
-    const res = await fetch(source);
-    if (!res.ok) throw new Error(`Header media is not accessible (HTTP ${res.status})`);
-    const contentType = (res.headers.get("content-type") || "application/octet-stream").split(";")[0];
-    const filename = decodeURIComponent(new URL(source).pathname.split("/").pop() || "header");
-    return { bytes: Buffer.from(await res.arrayBuffer()), contentType, filename };
+    const { bytes, contentType, url } = await downloadPublicFile(source, { maxBytes: MAX_SAMPLE_BYTES });
+    return { bytes, contentType, filename: filenameOf(url) };
   }
 
   throw new Error("Header media file is missing — upload an image, video or document for the header");
@@ -50,6 +70,7 @@ export function isMetaUploadHandle(value: string | undefined): boolean {
 
 /** Uploads a header sample to Meta and returns the handle for `example.header_handle`. */
 export async function uploadHeaderSample(params: {
+  tenantId: string;
   accessToken: string;
   apiBaseUrl: string;
   mediaStorageKey?: string;
@@ -58,7 +79,11 @@ export async function uploadHeaderSample(params: {
   const appId = process.env.META_APP_ID;
   if (!appId) throw new Error("META_APP_ID is not configured in backend/.env");
 
-  const { bytes, contentType, filename } = await loadHeaderFile(params.mediaStorageKey, params.source);
+  const { bytes, contentType, filename } = await loadHeaderFile(
+    params.tenantId,
+    params.mediaStorageKey,
+    params.source
+  );
 
   const sessionUrl =
     `${params.apiBaseUrl}/${appId}/uploads` +

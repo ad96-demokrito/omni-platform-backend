@@ -168,6 +168,7 @@ export async function listTemplateHealth(
 }
 
 interface MetaUploadContext {
+  tenantId: string;
   accessToken: string;
   apiBaseUrl: string;
 }
@@ -207,6 +208,7 @@ async function buildMediaHeaderExample(
   const handle = isMetaUploadHandle(given)
     ? given!
     : await uploadHeaderSample({
+        tenantId: ctx.tenantId,
         accessToken: ctx.accessToken,
         apiBaseUrl: ctx.apiBaseUrl,
         mediaStorageKey: comp.mediaStorageKey,
@@ -242,6 +244,7 @@ async function buildMetaCard(
 }
 
 export async function createTemplate(
+  tenantId: string,
   wabaId: string,
   accessToken: string,
   apiBaseUrl: string,
@@ -249,7 +252,7 @@ export async function createTemplate(
 ): Promise<{ id: string; status: string; category: string }> {
   const url = `${apiBaseUrl}/${wabaId}/message_templates`;
   console.log(`[Templates] Submitting message template "${template.name}" to Meta WABA: ${wabaId}...`);
-  const uploadCtx: MetaUploadContext = { accessToken, apiBaseUrl };
+  const uploadCtx: MetaUploadContext = { tenantId, accessToken, apiBaseUrl };
 
   // Normalize components for Meta Cloud API
   const formattedComponents = await Promise.all((template.components || []).map(async (comp) => {

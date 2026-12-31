@@ -94,7 +94,7 @@ templatesRouter.post(
     }
 
     try {
-      const result = await createTemplate(creds.wabaId, creds.accessToken, creds.apiBaseUrl, {
+      const result = await createTemplate(tenantId, creds.wabaId, creds.accessToken, creds.apiBaseUrl, {
         name,
         language,
         category,

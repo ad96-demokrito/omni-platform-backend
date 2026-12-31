@@ -15,6 +15,7 @@ import { platformStaffRouter } from "../../src/modules/platform-governance/platf
 import { systemRouter } from "../../src/modules/system/system.routes";
 import { webchatRouter } from "../../src/modules/webchat/webchat.routes";
 import { webhooksRouter } from "../../src/modules/webhooks/webhooks.routes";
+import { templatesRouter } from "../../src/modules/whatsapp-onboarding/templates.routes";
 import type { FlowDefinition } from "../../src/modules/flows/flows.types";
 
 async function insertId(sql: string, params: unknown[]): Promise<string> {
@@ -140,6 +141,7 @@ export async function startApi(): Promise<TestApi> {
   );
   app.use("/api/campaigns", campaignsRouter);
   app.use("/api/conversations", conversationsRouter);
+  app.use("/api/channels", templatesRouter);
   app.use("/api/auth", authRouter);
   app.use("/api/platform/auth", platformAuthRouter);
   app.use("/api/platform/staff", platformStaffRouter);
