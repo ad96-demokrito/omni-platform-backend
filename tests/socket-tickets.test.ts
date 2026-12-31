@@ -3,12 +3,19 @@ import type { AddressInfo } from "net";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { queryOne } from "../src/db/pool";
 import { redis } from "../src/db/redis";
 import { ApiKeysService } from "../src/modules/api-keys/api-keys.service";
 import { emitRealtimeEvent, realtimeGateway } from "../src/modules/realtime/websocket.service";
 import { redactUrl } from "../src/utils/logger";
-import { createContact, createConversation, createWorkspace, startApi, TestApi, Workspace } from "./support/fixtures";
+import {
+  createContact,
+  createConversation,
+  createPlatformStaff,
+  createWorkspace,
+  startApi,
+  TestApi,
+  Workspace,
+} from "./support/fixtures";
 
 vi.unmock("../src/modules/realtime/websocket.service");
 
@@ -77,15 +84,7 @@ const visitorAuth = (tenantId: string, conversationId: string) =>
     process.env.JWT_SECRET!
   )}`;
 
-async function platformAuth(role: string): Promise<string> {
-  const email = `${randomUUID()}@example.test`;
-  const staff = await queryOne<{ id: string }>(
-    "INSERT INTO platform_users (email, password_hash, name, role) VALUES ($1, 'x', 'Staff', $2) RETURNING id",
-    [email, role]
-  );
-  const claims = { platformUserId: staff!.id, email, name: "Staff", role, permissions: [], isPlatformUser: true };
-  return `Bearer ${jwt.sign(claims, process.env.JWT_SECRET!)}`;
-}
+const platformAuth = async (role: string) => (await createPlatformStaff(role)).auth;
 
 describe("a workspace user", () => {
   it("connects with a ticket and gets only their own workspace's events", async () => {

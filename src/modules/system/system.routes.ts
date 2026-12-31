@@ -1,16 +1,21 @@
 import { Router } from "express";
 import fs from "fs";
 import path from "path";
-import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
+import {
+  logPlatformAudit,
+  PlatformAuthedRequest,
+  requirePlatformAuth,
+  requirePlatformRole,
+} from "../../middleware/platform-auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { memoryLogs, memoryErrors, logger, LogLevel } from "../../utils/logger";
 import { pool } from "../../db/pool";
 
 export const systemRouter = Router();
 
-// Require authentication and owner or admin role for all system log endpoints
-systemRouter.use(requireAuth);
-systemRouter.use(requireRole("owner", "admin"));
+// The logs cover every workspace, so only platform staff may see or clear them, never a workspace login.
+systemRouter.use(requirePlatformAuth);
+systemRouter.use(requirePlatformRole("super_admin", "platform_dev"));
 
 /**
  * GET /api/system/status
@@ -18,7 +23,7 @@ systemRouter.use(requireRole("owner", "admin"));
  */
 systemRouter.get(
   "/status",
-  asyncHandler(async (_req: AuthedRequest, res) => {
+  asyncHandler(async (_req: PlatformAuthedRequest, res) => {
     let dbStatus = "unknown";
     try {
       const dbRes = await pool.query("SELECT 1 as connected");
@@ -60,7 +65,7 @@ systemRouter.get(
  */
 systemRouter.get(
   "/logs",
-  asyncHandler(async (req: AuthedRequest, res) => {
+  asyncHandler(async (req: PlatformAuthedRequest, res) => {
     const level = (req.query.level as string)?.toLowerCase()?.trim();
     const search = (req.query.search as string)?.toLowerCase()?.trim();
     const moduleName = (req.query.module as string)?.toLowerCase()?.trim();
@@ -101,7 +106,7 @@ systemRouter.get(
  */
 systemRouter.get(
   "/errors",
-  asyncHandler(async (req: AuthedRequest, res) => {
+  asyncHandler(async (req: PlatformAuthedRequest, res) => {
     const search = (req.query.search as string)?.toLowerCase()?.trim();
     const limit = Math.min(Number(req.query.limit) || 100, 250);
 
@@ -132,10 +137,16 @@ systemRouter.get(
  */
 systemRouter.post(
   "/logs/clear",
-  asyncHandler(async (_req: AuthedRequest, res) => {
+  asyncHandler(async (req: PlatformAuthedRequest, res) => {
     memoryLogs.clear();
     memoryErrors.clear();
-    logger.info("In-memory logs cleared by admin");
+    logger.info("In-memory logs cleared by platform staff", { platformUserId: req.platformUser!.id });
+    await logPlatformAudit({
+      platformUser: req.platformUser!,
+      action: "telemetry.logs_cleared",
+      targetType: "system_logs",
+      req,
+    });
     res.json({ success: true, message: "Logs cleared" });
   })
 );
@@ -146,7 +157,7 @@ systemRouter.post(
  */
 systemRouter.get(
   "/logs/download",
-  asyncHandler(async (req: AuthedRequest, res) => {
+  asyncHandler(async (req: PlatformAuthedRequest, res) => {
     const type = req.query.type === "error" ? "error.log" : "app.log";
     const filePath = path.resolve(process.cwd(), "logs", type);
 

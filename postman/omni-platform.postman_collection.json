@@ -3382,7 +3382,7 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{token}}"
+                "value": "Bearer {{platformToken}}"
               }
             ],
             "url": {
@@ -3405,7 +3405,7 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{token}}"
+                "value": "Bearer {{platformToken}}"
               }
             ],
             "url": {
@@ -3434,7 +3434,7 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{token}}"
+                "value": "Bearer {{platformToken}}"
               }
             ],
             "url": {
@@ -3456,7 +3456,8 @@
             }
           }
         }
-      ]
+      ],
+      "description": "Platform staff only (super_admin, platform_dev): the logs cover every workspace. Workspace logins get 401, other staff roles 403."
     },
     {
       "name": "18. Billing (plans, currency, tax, checkout, subscriptions)",
