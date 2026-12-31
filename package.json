@@ -24,6 +24,8 @@
     "repair:webchat-visitors:prod": "node dist/scripts/repair-empty-webchat-visitors.js",
     "check:foreign-recipients": "ts-node-dev --transpile-only src/scripts/find-foreign-campaign-recipients.ts",
     "check:foreign-recipients:prod": "node dist/scripts/find-foreign-campaign-recipients.js",
+    "create:super-admin": "ts-node-dev --transpile-only src/scripts/create-super-admin.ts",
+    "create:super-admin:prod": "node dist/scripts/create-super-admin.js",
     "invoice:samples": "ts-node-dev --transpile-only src/scripts/render-sample-invoices.ts",
     "invoice:samples:prod": "node dist/scripts/render-sample-invoices.js",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
