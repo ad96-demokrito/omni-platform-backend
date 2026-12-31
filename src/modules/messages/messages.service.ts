@@ -12,6 +12,7 @@ import {
 } from "../conversations/conversations.service";
 import { assertChannelActive, getChannelWithCredentials } from "../channels/channels.service";
 import { getAdapter } from "../channels/channel-registry";
+import { ChannelSendError } from "../channels/send-error";
 import { resolveHeaderMediaUrl } from "../../db/object-storage";
 import type { OutboundCarouselCard } from "../channels/adapters/channel-adapter.interface";
 import { CarouselCardInput, prepareCarouselForSend } from "../channels/carousel-send";
@@ -487,8 +488,13 @@ export async function sendOutboundMessage(params: {
     latestStatusAt: new Date(),
   };
   const collection = await getMessagesCollection();
-  await collection.insertOne(doc);
-  await touchLastMessageAt(conversationId);
+  try {
+    await collection.insertOne(doc);
+    await touchLastMessageAt(conversationId);
+  } catch (err) {
+    // The provider already has the message: a caller that retries failed sends must not send it again.
+    throw new ChannelSendError("The message was sent but could not be saved", { outcome: "unknown", cause: err });
+  }
 
   if (senderUserId) {
     // When a human agent sends a message from the inbox the bot steps aside, so automated flows

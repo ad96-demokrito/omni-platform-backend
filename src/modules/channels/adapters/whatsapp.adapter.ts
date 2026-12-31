@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { getGraphApiBaseUrl } from "../../../config/meta";
 import { buildCarouselReplyPayload } from "../carousel-reply";
+import { ChannelSendError, networkSendError, outcomeOfHttpStatus } from "../send-error";
 import {
   ChannelAdapter,
   NormalizedMessage,
@@ -8,6 +9,21 @@ import {
   OutboundMessage,
   MessageStatusUpdate,
 } from "./channel-adapter.interface";
+
+const SEND_TIMEOUT_SECONDS = 15; // shorter than the reverse proxy's own limit, which would answer 502
+
+/**
+ * Codes for which Meta says to send the same message again later
+ * (https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes/, checked 2026-12-31).
+ * 131048 is left out on purpose: it is a restriction for reported or blocked messages, and has no "try again".
+ */
+const PAIR_RATE_LIMIT_CODE = 131056; // too many messages to one recipient; other recipients are not affected
+const RATE_LIMIT_CODES = new Set([
+  4, // app call limit
+  80007, // WhatsApp Business Account limit
+  130429, // throughput of the phone number
+  PAIR_RATE_LIMIT_CODE,
+]);
 
 /**
  * WhatsApp adapter, written against the Meta Cloud API webhook shape (most
@@ -174,9 +190,10 @@ export class WhatsAppAdapter implements ChannelAdapter {
     const body = buildOutboundBody(message);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout to avoid reverse-proxy 502 Bad Gateway
+    const timeoutId = setTimeout(() => controller.abort(), SEND_TIMEOUT_SECONDS * 1000);
 
     let response: Response;
+    let responseText: string;
     try {
       response = await fetch(url, {
         method: "POST",
@@ -187,26 +204,25 @@ export class WhatsAppAdapter implements ChannelAdapter {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-    } catch (networkErr: any) {
-      if (networkErr?.name === "AbortError") {
-        throw new Error("WhatsApp API request timed out after 15 seconds. Please check Meta network connectivity.");
-      }
-      throw new Error(`WhatsApp API network connection error: ${networkErr?.message || networkErr}`);
+      responseText = await response.text();
+    } catch (networkErr) {
+      throw networkSendError("WhatsApp", networkErr, SEND_TIMEOUT_SECONDS);
     } finally {
       clearTimeout(timeoutId);
     }
 
     if (!response.ok) {
-      const errText = await response.text();
-      let errorMsg = `WhatsApp send failed (${response.status}): ${errText}`;
+      let errorMsg = `WhatsApp send failed (${response.status}): ${responseText}`;
+      let metaCode: number | undefined;
       try {
-        const parsed = JSON.parse(errText);
+        const parsed = JSON.parse(responseText);
         const metaErr = parsed?.error;
         if (metaErr) {
+          if (typeof metaErr.code === "number") metaCode = metaErr.code;
           if (metaErr.code === 131047) {
             errorMsg = "WhatsApp 24-hour customer window expired. You must use an approved template to re-engage with this customer.";
-          } else if (metaErr.code === 131048 || metaErr.code === 131056 || metaErr.code === 80007) {
-            errorMsg = `WhatsApp 24-hour messaging limit tier reached (${metaErr.code}): ${metaErr.message}. Broadcast recipient was capped under your Meta messaging tier.`;
+          } else if (metaErr.code === 131048) {
+            errorMsg = `WhatsApp is limiting messages from this number (131048): ${metaErr.message}. Check the number's quality in WhatsApp Manager.`;
           } else if (metaErr.message) {
             errorMsg = `WhatsApp API error (${metaErr.code || response.status}): ${metaErr.message}`;
             if (metaErr.error_data?.details && !metaErr.message.toLowerCase().includes(metaErr.error_data.details.toLowerCase())) {
@@ -214,12 +230,27 @@ export class WhatsAppAdapter implements ChannelAdapter {
             }
           }
         }
-      } catch {}
-      throw new Error(errorMsg);
+      } catch {
+        // Not JSON (a gateway's error page): the raw text above is the best description there is.
+      }
+      const rateLimited = metaCode !== undefined && RATE_LIMIT_CODES.has(metaCode);
+      const outcome = rateLimited ? "retryable" : outcomeOfHttpStatus(response.status);
+      throw new ChannelSendError(errorMsg, {
+        outcome,
+        providerCode: metaCode?.toString(),
+        affectsChannel: outcome === "retryable" && metaCode !== PAIR_RATE_LIMIT_CODE,
+      });
     }
 
-    const data = (await response.json()) as { messages?: { id: string }[] };
-    return { providerMessageId: data.messages?.[0]?.id ?? "" };
+    try {
+      const data = JSON.parse(responseText) as { messages?: { id: string }[] };
+      return { providerMessageId: data.messages?.[0]?.id ?? "" };
+    } catch (err) {
+      throw new ChannelSendError("WhatsApp accepted the request but its answer could not be read", {
+        outcome: "unknown",
+        cause: err,
+      });
+    }
   }
 
   /**

@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { queryOne } from "../../db/pool";
 import { withLock } from "../../db/redis";
 import type { CarouselReply } from "../channels/carousel-reply";
+import { ChannelSendError } from "../channels/send-error";
 import { MessagePurpose, sendOutboundMessage } from "../messages/messages.service";
 import {
   getActiveFlowRun,
@@ -139,8 +140,10 @@ async function sendFlowMessages(params: {
   flowRunId: string;
   purpose: MessagePurpose;
   messages: OutboundFlowMessage[];
+  /** Called after each message the provider accepted, so a caller knows of it even when a later one throws. */
+  onSent?: () => void;
 }): Promise<FlowSendResult> {
-  const { tenantId, conversationId, flowRunId, purpose, messages } = params;
+  const { tenantId, conversationId, flowRunId, purpose, messages, onSent } = params;
   const result: FlowSendResult = { runEnded: false };
   for (const msg of messages) {
     if (!(await isFlowRunActive(flowRunId))) return { ...result, runEnded: true };
@@ -162,6 +165,7 @@ async function sendFlowMessages(params: {
           }
         : { tenantId, conversationId, purpose, text: msg.text }
     );
+    onSent?.();
     result.firstProviderMessageId ??= sent.provider_message_id;
     result.lastProviderMessageId = sent.provider_message_id;
   }
@@ -251,8 +255,9 @@ export async function runFlowForConversation(params: {
   const { tenantId, conversationId, defaultFlowId, incomingText, resume, campaign, carouselReply } = params;
   // A campaign or a timer starts the pass on our initiative; anything else answers the customer.
   const purpose: MessagePurpose = campaign || resume ? "automated" : "reply";
+  let sentCount = 0;
 
-  const result = await withLock<FlowRunOutcome>(`flow-lock:${conversationId}`, 10_000, async () => {
+  const pass = withLock<FlowRunOutcome>(`flow-lock:${conversationId}`, 10_000, async () => {
     // A person owns this case (hand-off, assignment, claim or reply): the bot stays out of it.
     if (await isBotPaused(tenantId, conversationId)) {
       console.log(`[flow-engine] conversation ${conversationId} is owned by a human — skipping flow`);
@@ -372,6 +377,9 @@ export async function runFlowForConversation(params: {
         flowRunId: flowRun.id,
         purpose,
         messages: advance.outboundMessages,
+        onSent: () => {
+          sentCount++;
+        },
       });
       const saved =
         !sent.runEnded &&
@@ -426,6 +434,19 @@ export async function runFlowForConversation(params: {
     if (!sent.firstProviderMessageId && !advance.scheduledResume) return { status: "skipped", reason: "nothing_sent" };
     return { status: "sent", providerMessageId: sent.firstProviderMessageId };
   });
+
+  let result: FlowRunOutcome | "locked";
+  try {
+    result = await pass;
+  } catch (err) {
+    if (sentCount === 0) throw err;
+    // Running this flow again would repeat the messages that did go out.
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new ChannelSendError(`The flow stopped after ${sentCount} message(s) were sent: ${reason}`, {
+      outcome: "partial",
+      cause: err,
+    });
+  }
 
   if (result === "locked") {
     console.warn(`[flow-engine] conversation ${conversationId} is already being processed — skipped this pass`);

@@ -1,4 +1,7 @@
+import { ChannelSendError, networkSendError, outcomeOfHttpStatus } from "../send-error";
 import { ChannelAdapter, NormalizedMessage, OutboundMessage } from "./channel-adapter.interface";
+
+const SEND_TIMEOUT_SECONDS = 15;
 
 /**
  * Telegram's Bot API webhook shape is entirely different from Meta's — no
@@ -85,9 +88,10 @@ export class TelegramAdapter implements ChannelAdapter {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), SEND_TIMEOUT_SECONDS * 1000);
 
     let response: Response;
+    let responseText: string;
     try {
       response = await fetch(`${baseUrl}/bot${credentials.botToken}/${endpoint}`, {
         method: "POST",
@@ -95,22 +99,30 @@ export class TelegramAdapter implements ChannelAdapter {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-    } catch (networkErr: any) {
-      if (networkErr?.name === "AbortError") {
-        throw new Error("Telegram API request timed out after 15 seconds.");
-      }
-      throw new Error(`Telegram network connection error: ${networkErr?.message || networkErr}`);
+      responseText = await response.text();
+    } catch (networkErr) {
+      throw networkSendError("Telegram", networkErr, SEND_TIMEOUT_SECONDS);
     } finally {
       clearTimeout(timeoutId);
     }
 
     if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`Telegram send failed (${response.status}): ${errText}`);
+      const outcome = outcomeOfHttpStatus(response.status);
+      throw new ChannelSendError(`Telegram send failed (${response.status}): ${responseText}`, {
+        outcome,
+        affectsChannel: outcome === "retryable",
+      });
     }
 
-    const data = (await response.json()) as { result?: { message_id: number } };
-    return { providerMessageId: String(data.result?.message_id ?? "") };
+    try {
+      const data = JSON.parse(responseText) as { result?: { message_id: number } };
+      return { providerMessageId: String(data.result?.message_id ?? "") };
+    } catch (err) {
+      throw new ChannelSendError("Telegram accepted the request but its answer could not be read", {
+        outcome: "unknown",
+        cause: err,
+      });
+    }
   }
 
   /**
