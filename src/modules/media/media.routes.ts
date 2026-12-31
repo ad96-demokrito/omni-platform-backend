@@ -99,7 +99,10 @@ interface FileReader {
   conversationId?: string;
 }
 
-/** Reads a login token from `Authorization` or `?token=` (needed for <img>/<video> src). Visitor and tenant tokens are both accepted. */
+/**
+ * Reads a login token from `Authorization` or `?token=`. Visitor and tenant tokens are both accepted.
+ * TODO(plan/029): remove `?token=` one release after the clients that use signed links.
+ */
 function readerFromToken(req: Request): FileReader | null {
   const header = req.headers.authorization;
   const token =

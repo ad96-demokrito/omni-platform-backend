@@ -15,6 +15,7 @@ import {
   listMessages,
   markConversationMessagesStatus,
 } from "../messages/messages.service";
+import { issueSocketTicket } from "../realtime/socket-tickets";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import {
   listWebchatWidgets,
@@ -107,6 +108,15 @@ async function limitVisitorPolls(req: VisitorRequest, res: Response, next: NextF
   next();
 }
 
+/** A widget needs one ticket per connection; reconnects are at least 3 s apart. */
+const VISITOR_TICKETS_PER_MINUTE = 30;
+
+async function limitVisitorTickets(req: VisitorRequest, res: Response, next: NextFunction) {
+  const key = `ratelimit:webchat-ticket:${req.visitor!.conversationId}`;
+  if (await hitRateLimit(key, VISITOR_TICKETS_PER_MINUTE, 60)) return next();
+  return res.status(429).json({ error: "Too many requests. Please slow down." });
+}
+
 export const webchatRouter = Router();
 
 // Enable Cross-Origin Script Execution & Embedding for Public Webchat Routes
@@ -174,6 +184,22 @@ webchatRouter.post(
     });
 
     res.json(session);
+  })
+);
+
+/**
+ * POST /api/webchat/socket-ticket
+ * A ticket that opens one WebSocket for this visitor's own chat.
+ */
+webchatRouter.post(
+  "/socket-ticket",
+  requireVisitorAuth,
+  limitVisitorTickets,
+  requireLiveVisitorSession,
+  asyncHandler(async (req: VisitorRequest, res: Response) => {
+    const { tenantId, conversationId, contactId, visitorSessionId } = req.visitor!;
+    const userId = contactId || visitorSessionId;
+    res.json(await issueSocketTicket({ kind: "visitor", tenantId, conversationId, userId }));
   })
 );
 

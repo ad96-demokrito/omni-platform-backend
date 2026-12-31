@@ -51,7 +51,7 @@ const SENSITIVE_KEYS = [
 
 /** Masks login tokens and media signatures in a request URL before it is logged. */
 export function redactUrl(url: string): string {
-  return url.replace(/([?&](?:token|sig)=)[^&#]*/gi, "$1[redacted]");
+  return url.replace(/([?&](?:token|ticket|sig)=)[^&#]*/gi, "$1[redacted]");
 }
 
 /**

@@ -1,9 +1,10 @@
-import { Server as HttpServer } from "http";
+import { IncomingMessage, Server as HttpServer } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import jwt from "jsonwebtoken";
 import { createClient } from "redis";
 import { logger } from "../../utils/logger";
 import { AuthTokenPayload } from "../auth/auth.service";
+import { redeemSocketTicket, SocketIdentity } from "./socket-tickets";
 
 const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
 
@@ -39,6 +40,71 @@ export interface RealtimeMessageEvent {
   timestamp: string;
 }
 
+/** Throws unless the login token names a tenant user, a webchat visitor or a member of the platform staff. */
+function identityFromLoginToken(token: string): SocketIdentity {
+  const decoded = jwt.verify(token, JWT_SECRET) as any;
+  const uid = decoded.userId || decoded.id || decoded.platformUserId || decoded.contactId || decoded.visitorSessionId;
+
+  if (decoded.isPlatformUser || decoded.platformUserId) {
+    return {
+      kind: "platform",
+      userId: decoded.platformUserId || uid,
+      role: decoded.role || "super_admin",
+      email: decoded.email,
+    };
+  }
+  if (!decoded.tenantId || !uid) throw new Error("Invalid token claims");
+  if (decoded.isVisitor || decoded.role === "visitor") {
+    if (!decoded.conversationId) throw new Error("Invalid visitor token claims: conversationId required");
+    return { kind: "visitor", tenantId: decoded.tenantId, userId: uid, conversationId: decoded.conversationId };
+  }
+  return { kind: "user", tenantId: decoded.tenantId, userId: uid, role: decoded.role || "agent", email: decoded.email };
+}
+
+/** Who is connecting, or null when the request carries no credentials. Throws when they are not valid. */
+async function identifySocket(req: IncomingMessage): Promise<SocketIdentity | null> {
+  const url = new URL(req.url || "", "http://localhost");
+  const ticket = url.searchParams.get("ticket");
+  if (ticket) {
+    const identity = await redeemSocketTicket(ticket);
+    if (!identity) throw new Error("Unknown, expired or used ticket");
+    return identity;
+  }
+
+  // TODO(plan/029): remove `?token=` one release after the clients that use tickets.
+  const header = req.headers.authorization;
+  const token = url.searchParams.get("token") || (header?.startsWith("Bearer ") ? header.slice(7) : null);
+  return token ? identityFromLoginToken(token) : null;
+}
+
+function assignIdentity(socket: RealtimeSocket, identity: SocketIdentity): void {
+  socket.isPlatformUser = identity.kind === "platform";
+  socket.isVisitor = identity.kind === "visitor";
+  socket.userId = identity.userId;
+
+  if (identity.kind === "platform") {
+    socket.tenantId = "platform";
+    socket.role = identity.role;
+    socket.email = identity.email || "";
+    return;
+  }
+  socket.tenantId = identity.tenantId;
+  if (identity.kind === "visitor") {
+    socket.conversationId = identity.conversationId;
+    socket.role = "visitor";
+    socket.subscriptions = new Set([`conversation:${identity.conversationId}`]);
+  } else {
+    const { userId, tenantId, role, email } = identity;
+    socket.user = { userId, tenantId, role, email: email || "" };
+  }
+}
+
+/** Tells the client why, then closes with 1008 (policy violation). */
+function rejectSocket(socket: RealtimeSocket, message: string, reason: string): void {
+  if (socket.readyState !== WebSocket.OPEN) return socket.terminate();
+  socket.send(JSON.stringify({ type: "error", message }), () => socket.close(1008, reason));
+}
+
 class WebSocketManager {
   private wss: WebSocketServer | null = null;
   private clients: Set<RealtimeSocket> = new Set();
@@ -53,7 +119,7 @@ class WebSocketManager {
     // Initialize Redis Pub/Sub for horizontal scaling across distributed nodes
     await this.initRedisPubSub();
 
-    this.wss.on("connection", (ws: WebSocket, req) => {
+    this.wss.on("connection", async (ws: WebSocket, req) => {
       const socket = ws as RealtimeSocket;
       socket.isAlive = true;
       socket.subscriptions = new Set(["*"]); // default subscribe to all tenant events
@@ -69,107 +135,45 @@ class WebSocketManager {
         this.clients.delete(socket);
       });
 
-      // Parse token from query parameter or Authorization header
-      const url = new URL(req.url || "", `http://${req.headers.host || "localhost"}`);
-      const token =
-        url.searchParams.get("token") ||
-        (req.headers.authorization?.startsWith("Bearer ")
-          ? req.headers.authorization.slice(7)
-          : null);
-
-      if (!token) {
-        logger.debug("WebSocket connection rejected: No authentication token provided");
-        try {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: "error", message: "Authentication required" }), () => {
-              try { socket.close(1008, "Token required"); } catch {}
-            });
-          } else {
-            socket.close(1008, "Token required");
-          }
-        } catch {
-          try { socket.close(1008, "Token required"); } catch {}
-        }
-        return;
-      }
-
+      // Checking a ticket takes a moment, and clients subscribe as soon as the socket opens: hold their messages
+      // until the listeners below are attached.
+      socket.pause();
+      let identity: SocketIdentity | null;
       try {
-        const decoded = jwt.verify(token, JWT_SECRET) as any;
-        const uid = decoded.userId || decoded.id || decoded.platformUserId || decoded.contactId || decoded.visitorSessionId;
-        const isPlatform = Boolean(decoded.isPlatformUser || decoded.platformUserId);
-        const isVisitor = Boolean(decoded.isVisitor || decoded.role === "visitor");
-
-        if (!isPlatform && (!decoded.tenantId || !uid)) {
-          throw new Error("Invalid token claims");
-        }
-
-        socket.isPlatformUser = isPlatform;
-        socket.isVisitor = isVisitor;
-
-        if (isPlatform) {
-          socket.userId = decoded.platformUserId || uid;
-          socket.tenantId = "platform";
-          socket.role = decoded.role || "super_admin";
-          socket.email = decoded.email || "";
-          socket.subscriptions = new Set(["*"]);
-        } else if (isVisitor) {
-          if (!decoded.tenantId || !decoded.conversationId) {
-            throw new Error("Invalid visitor token claims: tenantId and conversationId required");
-          }
-          socket.userId = uid || "visitor";
-          socket.tenantId = decoded.tenantId;
-          socket.conversationId = decoded.conversationId;
-          socket.role = "visitor";
-          socket.subscriptions = new Set([`conversation:${decoded.conversationId}`]);
-        } else {
-          socket.user = {
-            userId: uid,
-            tenantId: decoded.tenantId,
-            role: decoded.role || "agent",
-            email: decoded.email || "",
-          };
-          socket.tenantId = decoded.tenantId;
-          socket.userId = uid;
-        }
-
-        this.clients.add(socket);
-        logger.info("WebSocket client connected", {
-          tenantId: socket.tenantId,
-          userId: socket.userId,
-          role: socket.isPlatformUser ? socket.role : (socket.isVisitor ? "visitor" : socket.user?.role),
-          isPlatformUser: socket.isPlatformUser,
-          isVisitor: socket.isVisitor,
-          conversationId: socket.conversationId,
-        });
-
-        // Send connection confirmation
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(
-            JSON.stringify({
-              type: "connection_established",
-              tenantId: socket.tenantId,
-              userId: socket.userId,
-              isPlatformUser: socket.isPlatformUser,
-              isVisitor: Boolean(socket.isVisitor),
-              conversationId: socket.conversationId,
-              timestamp: new Date().toISOString(),
-            })
-          );
-        }
+        identity = await identifySocket(req);
       } catch (err: any) {
+        socket.resume();
         logger.debug("WebSocket authentication failed", { error: err.message });
-        try {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: "error", message: "Invalid or expired token" }), () => {
-              try { socket.close(1008, "Authentication failed"); } catch {}
-            });
-          } else {
-            socket.close(1008, "Authentication failed");
-          }
-        } catch {
-          try { socket.close(1008, "Authentication failed"); } catch {}
-        }
-        return;
+        return rejectSocket(socket, "Invalid or expired token", "Authentication failed");
+      }
+      socket.resume();
+      if (!identity) return rejectSocket(socket, "Authentication required", "Token required");
+      if (socket.readyState !== WebSocket.OPEN) return socket.terminate(); // gave up while we were checking
+      assignIdentity(socket, identity);
+
+      this.clients.add(socket);
+      logger.info("WebSocket client connected", {
+        tenantId: socket.tenantId,
+        userId: socket.userId,
+        role: socket.isPlatformUser ? socket.role : (socket.isVisitor ? "visitor" : socket.user?.role),
+        isPlatformUser: socket.isPlatformUser,
+        isVisitor: socket.isVisitor,
+        conversationId: socket.conversationId,
+      });
+
+      // Send connection confirmation
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(
+          JSON.stringify({
+            type: "connection_established",
+            tenantId: socket.tenantId,
+            userId: socket.userId,
+            isPlatformUser: socket.isPlatformUser,
+            isVisitor: Boolean(socket.isVisitor),
+            conversationId: socket.conversationId,
+            timestamp: new Date().toISOString(),
+          })
+        );
       }
 
       // Heartbeat ping-pong

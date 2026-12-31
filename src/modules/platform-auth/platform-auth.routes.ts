@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { asyncHandler } from "../../middleware/async-handler";
 import { requirePlatformAuth, PlatformAuthedRequest } from "../../middleware/platform-auth";
+import { issueSocketTicket } from "../realtime/socket-tickets";
 import {
   loginPlatformStaff,
   getPlatformStaffProfile,
@@ -70,5 +71,18 @@ platformAuthRouter.put(
     });
 
     res.json({ user: updated });
+  })
+);
+
+/**
+ * POST /api/platform/auth/socket-ticket
+ * A ticket that opens one WebSocket for platform staff. Finance logins are refused by requirePlatformAuth.
+ */
+platformAuthRouter.post(
+  "/socket-ticket",
+  requirePlatformAuth,
+  asyncHandler(async (req: PlatformAuthedRequest, res) => {
+    const { id, role, email } = req.platformUser!;
+    res.json(await issueSocketTicket({ kind: "platform", userId: id, role, email }));
   })
 );

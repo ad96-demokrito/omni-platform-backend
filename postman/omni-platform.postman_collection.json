@@ -19,6 +19,10 @@
       "description": "Token from POST /api/platform/auth/login (platform staff, not a workspace user)"
     },
     {
+      "key": "visitorToken",
+      "value": ""
+    },
+    {
       "key": "tenantId",
       "value": ""
     },
@@ -2965,7 +2969,7 @@
               {
                 "key": "Authorization",
                 "value": "Bearer {{token}}",
-                "description": "Not needed when the URL carries exp+sig (the signed `mediaUrl` from a message). A tenant or webchat-visitor token is otherwise required; ?token= works for <img>/<video> src."
+                "description": "Not needed when the URL carries exp+sig (the signed `mediaUrl` from a message). A tenant or webchat-visitor token is otherwise required; ?token= is deprecated and will be removed."
               }
             ],
             "url": {
@@ -5074,6 +5078,88 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "21. Live connection tickets (plan 029)",
+      "description": "Single-use tickets that replace the login token in the WebSocket address.",
+      "item": [
+        {
+          "name": "Workspace user ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/socket-ticket",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "socket-ticket"
+              ]
+            },
+            "description": "Any workspace role. 401 without a login, 403 for API keys. Answers `{ ticket, expiresInSeconds: 60 }`. Open `ws(s)://<host>/ws?ticket=<ticket>` within that time; the ticket works once. 503 when Redis is not reachable."
+          },
+          "response": []
+        },
+        {
+          "name": "Platform staff ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{platformToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/platform/auth/socket-ticket",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "platform",
+                "auth",
+                "socket-ticket"
+              ]
+            },
+            "description": "Set `platformToken` to a staff login token. 401 for workspace logins, 403 for the finance role. Answers `{ ticket, expiresInSeconds: 60 }`. Open `ws(s)://<host>/ws?ticket=<ticket>` within that time; the ticket works once. 503 when Redis is not reachable."
+          },
+          "response": []
+        },
+        {
+          "name": "Webchat visitor ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{visitorToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/webchat/socket-ticket",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "webchat",
+                "socket-ticket"
+              ]
+            },
+            "description": "Set `visitorToken` to the `token` from `POST /api/webchat/init`. 401 `SESSION_GONE` when the chat was deleted, 403 for workspace logins, 429 above 30 per minute per chat. Answers `{ ticket, expiresInSeconds: 60 }`. Open `ws(s)://<host>/ws?ticket=<ticket>` within that time; the ticket works once. 503 when Redis is not reachable."
+          },
+          "response": []
         }
       ]
     }

@@ -1,12 +1,16 @@
 import { createHmac, randomInt, randomUUID } from "crypto";
+import type { Server } from "http";
 import type { AddressInfo } from "net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { queryOne } from "../../src/db/pool";
 import { errorHandler } from "../../src/middleware/error-handler";
+import { authRouter } from "../../src/modules/auth/auth.routes";
 import { sendCampaignBatch } from "../../src/modules/campaigns/campaign-worker";
 import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
+import { platformAuthRouter } from "../../src/modules/platform-auth/platform-auth.routes";
+import { webchatRouter } from "../../src/modules/webchat/webchat.routes";
 import { webhooksRouter } from "../../src/modules/webhooks/webhooks.routes";
 import type { FlowDefinition } from "../../src/modules/flows/flows.types";
 
@@ -99,6 +103,7 @@ export async function runCampaignWorker(workspace: Workspace): Promise<void> {
 }
 
 export interface TestApi {
+  server: Server;
   request(
     method: string,
     path: string,
@@ -121,6 +126,9 @@ export async function startApi(): Promise<TestApi> {
   );
   app.use("/api/campaigns", campaignsRouter);
   app.use("/api/conversations", conversationsRouter);
+  app.use("/api/auth", authRouter);
+  app.use("/api/platform/auth", platformAuthRouter);
+  app.use("/api/webchat", webchatRouter);
   app.use("/webhooks", webhooksRouter);
   app.use(errorHandler);
 
@@ -149,6 +157,7 @@ export async function startApi(): Promise<TestApi> {
   };
 
   return {
+    server,
     request,
     async inbound(workspace, contact, message) {
       const body = JSON.stringify({

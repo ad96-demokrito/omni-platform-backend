@@ -11,6 +11,8 @@ import {
   AuthError,
 } from "./auth.service";
 import { requireAuth, AuthedRequest } from "../../middleware/auth";
+import { asyncHandler } from "../../middleware/async-handler";
+import { issueSocketTicket } from "../realtime/socket-tickets";
 import { rateLimitByIp, hitRateLimit } from "../../middleware/rate-limit";
 import { logger } from "../../utils/logger";
 import { normalizeCountryCode } from "../billing/currency";
@@ -82,6 +84,20 @@ authRouter.get("/me", requireAuth, async (req: AuthedRequest, res) => {
     res.status(500).json({ error: "Failed to fetch user profile" });
   }
 });
+
+/**
+ * POST /api/auth/socket-ticket
+ * A ticket that opens one WebSocket (/ws?ticket=...) within a minute, so the login token stays out of the URL.
+ */
+authRouter.post(
+  "/socket-ticket",
+  requireAuth,
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const { userId, tenantId, role, email, apiKeyId } = req.auth!;
+    if (apiKeyId) return res.status(403).json({ error: "API keys cannot open a live connection" });
+    res.json(await issueSocketTicket({ kind: "user", tenantId, userId, role, email }));
+  })
+);
 
 /**
  * PATCH /api/auth/profile
