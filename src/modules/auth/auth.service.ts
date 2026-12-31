@@ -8,6 +8,8 @@ import { currencyForCountry, workspaceCurrency } from "../billing/currency";
 
 const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d";
+/** Longest login without "Remember me". A browser that restores its tabs would otherwise keep it for days. */
+const SHORT_SESSION_SECONDS = 12 * 60 * 60;
 
 export interface AuthTokenPayload {
   userId: string;
@@ -99,6 +101,7 @@ export async function signup(params: {
 export async function login(params: {
   email: string;
   password: string;
+  shortSession?: boolean;
 }): Promise<{
   token: string;
   tenantId: string;
@@ -139,7 +142,7 @@ export async function login(params: {
     tenantId: user.tenant_id,
     role: user.role,
     email: user.email,
-  });
+  }, params.shortSession);
   return {
     token,
     tenantId: user.tenant_id,
@@ -400,10 +403,14 @@ export async function resetPassword(
     );
 }
 
-function signToken(payload: AuthTokenPayload): string {
-  return jwt.sign(payload, JWT_SECRET, {
+function signToken(payload: AuthTokenPayload, shortSession = false): string {
+  const token = jwt.sign(payload, JWT_SECRET, {
     expiresIn: JWT_EXPIRES_IN,
   } as jwt.SignOptions);
+  if (!shortSession) return token;
+  // Never longer than JWT_EXPIRES_IN, which a deployment may set below 12 hours.
+  const { iat = 0, exp = Infinity } = jwt.decode(token) as jwt.JwtPayload;
+  return jwt.sign({ ...payload, iat, exp: Math.min(exp, iat + SHORT_SESSION_SECONDS) }, JWT_SECRET);
 }
 
 export function verifyToken(token: string): AuthTokenPayload {

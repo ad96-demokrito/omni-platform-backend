@@ -186,7 +186,7 @@
             "description": "Use this instead of Signup on subsequent test runs, once the account already exists.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"postman-test@example.com\",\n  \"password\": \"secret123\"\n}"
+              "raw": "{\n  \"email\": \"postman-test@example.com\",\n  \"password\": \"secret123\",\n  \"rememberMe\": true\n}"
             }
           },
           "response": [],

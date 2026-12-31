@@ -46,12 +46,13 @@ authRouter.post("/signup", async (req, res) => {
 });
 
 authRouter.post("/login", async (req, res) => {
-  const { email, password } = req.body || {};
+  const { email, password, rememberMe } = req.body || {};
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }
   try {
-    const result = await login({ email, password });
+    // Only an explicit false shortens the login, so API clients that do not send it keep the normal lifetime.
+    const result = await login({ email, password, shortSession: rememberMe === false });
     res.json(result);
   } catch (err) {
     if (err instanceof AuthError)
