@@ -23,7 +23,9 @@
     "repair:webchat-visitors": "ts-node-dev --transpile-only src/scripts/repair-empty-webchat-visitors.ts",
     "repair:webchat-visitors:prod": "node dist/scripts/repair-empty-webchat-visitors.js",
     "invoice:samples": "ts-node-dev --transpile-only src/scripts/render-sample-invoices.ts",
-    "invoice:samples:prod": "node dist/scripts/render-sample-invoices.js"
+    "invoice:samples:prod": "node dist/scripts/render-sample-invoices.js",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1124.0",
@@ -68,6 +70,12 @@
     "@types/ws": "^8.18.1",
     "s3rver": "^3.7.1",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^5.5.3"
+    "typescript": "^5.5.3",
+    "vitest": "^3.2.7"
+  },
+  "overrides": {
+    "bullmq": {
+      "redis": "$redis"
+    }
   }
 }
