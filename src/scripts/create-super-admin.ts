@@ -5,7 +5,7 @@ import { grantSuperAdminAccess } from "../modules/platform-governance/super-admi
  * Creates a super admin for the admin console, or restores access to one (plan/030). Prints a random password once.
  *
  *   npm run create:super-admin -- --email <email> --name "<name>"
- *   npm run create:super-admin -- --email <email> --reset      # new password, account active again
+ *   npm run create:super-admin -- --email <email> --reset      # new password, MFA off, account active again
  *
  * In production use create:super-admin:prod (compiled). Do not run it where the output is recorded, such as CI.
  */

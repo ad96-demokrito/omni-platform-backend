@@ -71,7 +71,8 @@ export function sanitizeMeta(obj: any, depth = 0): any {
     const isSensitive = SENSITIVE_KEYS.some((s) => lowerKey.includes(s));
 
     if (isSensitive) {
-      if (typeof value === "string") {
+      // No hint at all for passwords: even a few characters help to guess them.
+      if (typeof value === "string" && !lowerKey.includes("password")) {
         if (value.length > 8) {
           sanitized[key] = `${value.substring(0, 4)}...[REDACTED]...${value.substring(value.length - 2)}`;
         } else {

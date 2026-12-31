@@ -2,6 +2,7 @@ import bcrypt from "bcrypt";
 import { randomBytes } from "crypto";
 import { queryOne } from "../../db/pool";
 import { logPlatformAudit } from "../../middleware/platform-auth";
+import { newSessionsValidFrom } from "../platform-auth/platform-auth.service";
 import { createPlatformStaff } from "./platform-staff.service";
 
 /** 24 characters, 144 random bits. */
@@ -16,7 +17,8 @@ export interface SuperAdminAccess {
 }
 
 /**
- * Creates a super admin, or with `reset` gives an existing one a new password and makes the account active again.
+ * Creates a super admin, or with `reset` gives an existing one a new password, turns off two-step sign-in, ends its
+ * logins and makes the account active again.
  * For the command line only: whoever can run it already has the database, so it must never be reachable over HTTP.
  */
 export async function grantSuperAdminAccess(params: {
@@ -37,8 +39,11 @@ export async function grantSuperAdminAccess(params: {
     if (!existing) throw new Error("No staff account has this email. Leave out --reset to create it.");
     if (existing.role !== "super_admin") throw new Error("This staff account is not a super admin.");
     await queryOne(
-      "UPDATE platform_users SET password_hash = $1, status = 'active', updated_at = now() WHERE id = $2",
-      [await bcrypt.hash(password, BCRYPT_ROUNDS), existing.id]
+      `UPDATE platform_users
+       SET password_hash = $1, status = 'active', sessions_valid_from = $2,
+           mfa_enabled = false, mfa_secret = NULL, mfa_last_step = NULL, updated_at = now()
+       WHERE id = $3`,
+      [await bcrypt.hash(password, BCRYPT_ROUNDS), newSessionsValidFrom(), existing.id]
     );
     await recordGrant("staff.password_reset", existing);
     return { email: existing.email, password };

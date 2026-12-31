@@ -5193,6 +5193,215 @@
           "response": []
         }
       ]
+    },
+{
+  "name": "22. Staff sign-in and security (plan 031)",
+  "item": [
+    {
+      "name": "Staff login",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"<STAFF_EMAIL>\",\n  \"password\": \"<PASSWORD>\",\n  \"mfaToken\": \"<CODE, only with two-step sign-in>\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/platform/auth/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "platform",
+            "auth",
+            "login"
+          ]
+        },
+        "description": "200 `{ token, user }`. With two-step sign-in on: 401 `MFA_REQUIRED` without a code, 401 `MFA_INVALID` for a wrong or used code. 429 after 30 sign-ins in 15 minutes from one address."
+      },
+      "response": []
+    },
+    {
+      "name": "Change own password",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{platformToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"currentPassword\": \"<PASSWORD>\",\n  \"newPassword\": \"<NEW_PASSWORD>\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/platform/auth/profile",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "platform",
+            "auth",
+            "profile"
+          ]
+        },
+        "description": "200 `{ user, token }`. Use the new `token`: every login issued before the change has ended. 400 for a wrong current password or a new one under 10 characters."
+      },
+      "response": []
+    },
+    {
+      "name": "MFA: start setup",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{platformToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"currentPassword\": \"<PASSWORD>\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/platform/auth/mfa/setup",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "platform",
+            "auth",
+            "mfa",
+            "setup"
+          ]
+        },
+        "description": "200 `{ secret, otpauthUrl }`. Not on until a code confirms it. 409 when it is already on."
+      },
+      "response": []
+    },
+    {
+      "name": "MFA: turn on",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{platformToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mfaToken\": \"<CODE>\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/platform/auth/mfa/enable",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "platform",
+            "auth",
+            "mfa",
+            "enable"
+          ]
+        },
+        "description": "200 `{ mfaEnabled: true }`. 400 for a wrong code."
+      },
+      "response": []
+    },
+    {
+      "name": "MFA: turn off",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{platformToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"currentPassword\": \"<PASSWORD>\",\n  \"mfaToken\": \"<CODE>\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/platform/auth/mfa/disable",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "platform",
+            "auth",
+            "mfa",
+            "disable"
+          ]
+        },
+        "description": "200 `{ mfaEnabled: false }`. Needs both the password and a new code."
+      },
+      "response": []
+    },
+    {
+      "name": "MFA: reset for another staff member",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{platformToken}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/platform/staff/<STAFF_ID>/mfa-reset",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "platform",
+            "staff",
+            "<STAFF_ID>",
+            "mfa-reset"
+          ]
+        },
+        "description": "Super admin only (403 otherwise). 400 for your own account, 404 for an unknown id."
+      },
+      "response": []
     }
+  ]
+}
   ]
 }

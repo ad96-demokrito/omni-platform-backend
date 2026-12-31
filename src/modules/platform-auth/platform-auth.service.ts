@@ -1,9 +1,14 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { queryOne, query } from "../../db/pool";
+import { httpError } from "../../utils/http-error";
+import { assertCurrentPassword, assertLoginCode } from "./platform-mfa.service";
 
 const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
 const JWT_EXPIRES_IN = process.env.PLATFORM_JWT_EXPIRES_IN || "1d"; // Shorter 24h expiry for high-privilege staff
+const MIN_PASSWORD_LENGTH = 10;
+/** bcrypt ignores everything after 72 bytes. */
+const MAX_PASSWORD_BYTES = 72;
 
 export type PlatformRole = "super_admin" | "platform_dev" | "platform_tester" | "support_agent" | "finance";
 
@@ -14,6 +19,8 @@ export interface PlatformTokenPayload {
   role: PlatformRole;
   permissions: string[];
   isPlatformUser: true; // Explicit discriminator
+  /** Issue time in seconds, added by jsonwebtoken. */
+  iat?: number;
 }
 
 export interface PlatformUserProfile {
@@ -40,9 +47,30 @@ export class PlatformAuthError extends Error {
   }
 }
 
+function signPlatformToken(staff: Pick<PlatformUserProfile, "id" | "email" | "name" | "role" | "permissions">): string {
+  const payload: PlatformTokenPayload = {
+    platformUserId: staff.id,
+    email: staff.email,
+    name: staff.name,
+    role: staff.role,
+    permissions: staff.permissions,
+    isPlatformUser: true,
+  };
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN } as jwt.SignOptions);
+}
+
+/** True when the login was issued before the account's password was last changed. */
+export function isSessionRevoked(payload: PlatformTokenPayload, sessionsValidFrom: Date | null): boolean {
+  return sessionsValidFrom !== null && (payload.iat ?? 0) * 1000 < sessionsValidFrom.getTime();
+}
+
+/** From now on only logins issued in this second or later count. Token times are whole seconds of this server's clock. */
+export const newSessionsValidFrom = (): Date => new Date(Math.floor(Date.now() / 1000) * 1000);
+
 export async function loginPlatformStaff(params: {
   email: string;
   password: string;
+  mfaToken?: unknown;
   ipAddress?: string;
   userAgent?: string;
 }): Promise<{
@@ -80,6 +108,8 @@ export async function loginPlatformStaff(params: {
     throw new PlatformAuthError("Invalid platform credentials", 401);
   }
 
+  await assertLoginCode(staff.id, params.mfaToken);
+
   // Record login timestamp
   await queryOne("UPDATE platform_users SET last_login_at = now(), updated_at = now() WHERE id = $1", [staff.id]);
 
@@ -92,16 +122,7 @@ export async function loginPlatformStaff(params: {
     [staff.id, staff.email, staff.role, ipAddress || null, userAgent || null]
   ).catch((e) => console.error("Failed to log platform login audit:", e));
 
-  const payload: PlatformTokenPayload = {
-    platformUserId: staff.id,
-    email: staff.email,
-    name: staff.name,
-    role: staff.role,
-    permissions,
-    isPlatformUser: true,
-  };
-
-  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN } as jwt.SignOptions);
+  const token = signPlatformToken({ ...staff, permissions });
 
   return {
     token,
@@ -150,49 +171,39 @@ export async function getPlatformStaffProfile(platformUserId: string): Promise<P
   };
 }
 
+/** Changes the name, the password or both. After a password change every other login of this account ends. */
 export async function updatePlatformStaffProfile(params: {
   platformUserId: string;
-  name?: string;
-  currentPassword?: string;
-  newPassword?: string;
-}): Promise<PlatformUserProfile> {
+  name?: unknown;
+  currentPassword?: unknown;
+  newPassword?: unknown;
+}): Promise<{ user: PlatformUserProfile; token?: string }> {
   const { platformUserId, name, currentPassword, newPassword } = params;
+  if (name !== undefined && (typeof name !== "string" || !name.trim() || name.length > 200)) {
+    throw httpError(400, "Name must be 1 to 200 characters long");
+  }
 
-  const staff = await queryOne<{ id: string; password_hash: string }>(
-    "SELECT id, password_hash FROM platform_users WHERE id = $1",
-    [platformUserId]
-  );
-
-  if (!staff) throw new PlatformAuthError("Platform staff member not found", 404);
-
-  if (newPassword) {
-    if (!currentPassword) {
-      throw new PlatformAuthError("Current password is required to change platform password", 400);
+  const changesPassword = newPassword !== undefined;
+  if (changesPassword) {
+    if (typeof newPassword !== "string" || newPassword.length < MIN_PASSWORD_LENGTH) {
+      throw httpError(400, `Platform passwords must be at least ${MIN_PASSWORD_LENGTH} characters long`);
     }
-    const valid = await bcrypt.compare(currentPassword, staff.password_hash);
-    if (!valid) {
-      throw new PlatformAuthError("Current password is incorrect", 400);
-    }
-    if (newPassword.length < 10) {
-      throw new PlatformAuthError("Platform passwords must be at least 10 characters long", 400);
-    }
-    const newHash = await bcrypt.hash(newPassword, 12);
+    if (Buffer.byteLength(newPassword) > MAX_PASSWORD_BYTES) throw httpError(400, "The new password is too long");
+    await assertCurrentPassword(platformUserId, currentPassword);
+    if (newPassword === currentPassword) throw httpError(400, "The new password must be different");
     await queryOne(
-      "UPDATE platform_users SET password_hash = $1, updated_at = now() WHERE id = $2",
-      [newHash, platformUserId]
+      "UPDATE platform_users SET password_hash = $1, sessions_valid_from = $2, updated_at = now() WHERE id = $3",
+      [await bcrypt.hash(newPassword, 12), newSessionsValidFrom(), platformUserId]
     );
   }
 
-  if (name !== undefined && name.trim()) {
-    await queryOne(
-      "UPDATE platform_users SET name = $1, updated_at = now() WHERE id = $2",
-      [name.trim(), platformUserId]
-    );
+  if (typeof name === "string") {
+    await queryOne("UPDATE platform_users SET name = $1, updated_at = now() WHERE id = $2", [name.trim(), platformUserId]);
   }
 
-  const updated = await getPlatformStaffProfile(platformUserId);
-  if (!updated) throw new PlatformAuthError("Failed to load updated platform profile", 500);
-  return updated;
+  const user = await getPlatformStaffProfile(platformUserId);
+  if (!user) throw new PlatformAuthError("Platform staff member not found", 404);
+  return changesPassword ? { user, token: signPlatformToken(user) } : { user };
 }
 
 export function verifyPlatformToken(token: string): PlatformTokenPayload {

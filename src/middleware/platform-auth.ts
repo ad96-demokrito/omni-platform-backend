@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { verifyPlatformToken, PlatformRole, PlatformTokenPayload } from "../modules/platform-auth/platform-auth.service";
+import { isSessionRevoked, verifyPlatformToken, PlatformRole, PlatformTokenPayload } from "../modules/platform-auth/platform-auth.service";
 import { queryOne, query } from "../db/pool";
 
 /**
@@ -60,7 +60,8 @@ export async function requirePlatformAuth(req: PlatformAuthedRequest, res: Respo
       role: PlatformRole;
       status: string;
       permissions: any;
-    }>("SELECT id, email, name, role, status, permissions FROM platform_users WHERE id = $1", [
+      sessions_valid_from: Date | null;
+    }>("SELECT id, email, name, role, status, permissions, sessions_valid_from FROM platform_users WHERE id = $1", [
       payload.platformUserId,
     ]);
 
@@ -70,6 +71,10 @@ export async function requirePlatformAuth(req: PlatformAuthedRequest, res: Respo
 
     if (staff.status !== "active") {
       return res.status(403).json({ error: `Platform staff account is ${staff.status}. Access denied.` });
+    }
+
+    if (isSessionRevoked(payload, staff.sessions_valid_from)) {
+      return res.status(401).json({ error: "The password of this account was changed. Please sign in again." });
     }
 
     req.platformUser = {

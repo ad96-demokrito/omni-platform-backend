@@ -11,6 +11,7 @@ import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
 import { dealsRouter } from "../../src/modules/deals/deals.routes";
 import { platformAuthRouter } from "../../src/modules/platform-auth/platform-auth.routes";
+import { platformStaffRouter } from "../../src/modules/platform-governance/platform-staff.routes";
 import { systemRouter } from "../../src/modules/system/system.routes";
 import { webchatRouter } from "../../src/modules/webchat/webchat.routes";
 import { webhooksRouter } from "../../src/modules/webhooks/webhooks.routes";
@@ -141,6 +142,7 @@ export async function startApi(): Promise<TestApi> {
   app.use("/api/conversations", conversationsRouter);
   app.use("/api/auth", authRouter);
   app.use("/api/platform/auth", platformAuthRouter);
+  app.use("/api/platform/staff", platformStaffRouter);
   app.use("/api/webchat", webchatRouter);
   app.use("/api/deals", dealsRouter);
   app.use("/api/system", systemRouter);

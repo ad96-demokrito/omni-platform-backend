@@ -12,6 +12,8 @@ import {
   updatePlatformStaff,
   listPlatformAuditLogs,
 } from "./platform-staff.service";
+import { resetStaffMfa } from "../platform-auth/platform-mfa.service";
+import { httpError, isUuid } from "../../utils/http-error";
 
 export const platformStaffRouter = Router();
 
@@ -92,6 +94,28 @@ platformStaffRouter.put(
     });
 
     res.json(updated);
+  })
+);
+
+/**
+ * PUT /api/platform/staff/:staffId/mfa-reset
+ * Turns two-step sign-in off for someone who lost their phone (Super Admin only)
+ */
+platformStaffRouter.put(
+  "/:staffId/mfa-reset",
+  requirePlatformRole("super_admin"),
+  asyncHandler(async (req: PlatformAuthedRequest, res) => {
+    const { staffId } = req.params;
+    if (!isUuid(staffId)) throw httpError(404, "Platform staff member not found");
+    await resetStaffMfa(req.platformUser!.id, staffId);
+    await logPlatformAudit({
+      platformUser: req.platformUser!,
+      action: "staff.mfa_reset",
+      targetType: "platform_user",
+      targetId: staffId,
+      req,
+    });
+    res.json({ mfaEnabled: false });
   })
 );
 
