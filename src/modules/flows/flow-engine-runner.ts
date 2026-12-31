@@ -1,7 +1,8 @@
+import { randomUUID } from "crypto";
 import { queryOne } from "../../db/pool";
 import { withLock } from "../../db/redis";
 import type { CarouselReply } from "../channels/carousel-reply";
-import { sendOutboundMessage } from "../messages/messages.service";
+import { MessagePurpose, sendOutboundMessage } from "../messages/messages.service";
 import {
   getActiveFlowRun,
   getLatestFlowRun,
@@ -9,13 +10,23 @@ import {
   attachFlowRunToCampaign,
   updateFlowRun,
   endFlowRun,
+  isFlowRunActive,
   getFlow,
 } from "./flows.service";
-import { advanceFlow, resumeFlowOnDeliveryStatus, HandoffRequest } from "./flow-engine";
-import { scheduleDelayedFlowResume, scheduleHandoffTimeout } from "../jobs/queue.service";
+import {
+  advanceFlow,
+  resumeFlowOnDeliveryStatus,
+  AdvanceResult,
+  HandoffRequest,
+  OutboundFlowMessage,
+  ScheduledResume,
+} from "./flow-engine";
+import { DelayedFlowJobData, scheduleDelayedFlowResume, scheduleHandoffTimeout } from "../jobs/queue.service";
 import { recordCampaignAnswers } from "../campaigns/campaign-answers";
 import { handOffConversation, markConversationNeedsHuman } from "../conversations/conversations.service";
 
+/** Run variable naming the only wait timer that may still continue the run. */
+const RESUME_TOKEN_KEY = "_resume_token";
 const MAX_HANDOFF_CONTEXT_KEYS = 30;
 const MAX_HANDOFF_CONTEXT_VALUE_LENGTH = 200;
 /** Defaults every conversation already has on its contact; not worth repeating on the hand-off card. */
@@ -96,7 +107,14 @@ async function isBotPaused(tenantId: string, conversationId: string): Promise<bo
   return row?.bot_paused === true;
 }
 
-export type FlowRunSkipReason = "locked" | "handed_off" | "no_flow" | "flow_unpublished" | "nothing_sent";
+export type FlowRunSkipReason =
+  | "locked"
+  | "handed_off"
+  | "no_flow"
+  | "flow_unpublished"
+  | "nothing_sent"
+  | "stale_timer"
+  | "run_ended";
 
 /**
  * What a flow pass actually did. `sent` means at least one message was accepted
@@ -105,6 +123,114 @@ export type FlowRunSkipReason = "locked" | "handed_off" | "no_flow" | "flow_unpu
 export type FlowRunOutcome =
   | { status: "sent"; providerMessageId?: string }
   | { status: "skipped"; reason: FlowRunSkipReason };
+
+interface FlowSendResult {
+  /** The first message of the pass is the one a campaign recipient is tracked by. */
+  firstProviderMessageId?: string;
+  lastProviderMessageId?: string;
+  /** The run ended between two messages (the customer sent STOP), so the rest were not sent. */
+  runEnded: boolean;
+}
+
+/** Sends a pass's messages in order. */
+async function sendFlowMessages(params: {
+  tenantId: string;
+  conversationId: string;
+  flowRunId: string;
+  purpose: MessagePurpose;
+  messages: OutboundFlowMessage[];
+}): Promise<FlowSendResult> {
+  const { tenantId, conversationId, flowRunId, purpose, messages } = params;
+  const result: FlowSendResult = { runEnded: false };
+  for (const msg of messages) {
+    if (!(await isFlowRunActive(flowRunId))) return { ...result, runEnded: true };
+    const sent = await sendOutboundMessage(
+      msg.type === "template"
+        ? {
+            tenantId,
+            conversationId,
+            purpose,
+            type: "template",
+            templateName: msg.templateName,
+            templateLanguage: msg.templateLanguage,
+            templateParams: msg.templateParams,
+            headerType: msg.headerType,
+            headerValue: msg.headerValue,
+            mediaStorageKey: msg.mediaStorageKey,
+            filename: msg.filename,
+            carouselCards: msg.carouselCards,
+          }
+        : { tenantId, conversationId, purpose, text: msg.text }
+    );
+    result.firstProviderMessageId ??= sent.provider_message_id;
+    result.lastProviderMessageId = sent.provider_message_id;
+  }
+  return result;
+}
+
+/**
+ * Saves where a pass stopped and arms its wait timer. The token is stored before the job is queued, so a timer that
+ * fires at once finds it. Returns false when the run ended meanwhile; no timer is armed then.
+ */
+async function saveFlowProgress(params: {
+  tenantId: string;
+  conversationId: string;
+  flowRunId: string;
+  nextNodeId: string | null;
+  variables: Record<string, unknown>;
+  status: "running" | "completed" | "handed_off";
+  scheduledResume?: ScheduledResume;
+}): Promise<boolean> {
+  const { tenantId, conversationId, flowRunId, nextNodeId, status, scheduledResume } = params;
+  const { [RESUME_TOKEN_KEY]: _previousToken, ...variables } = params.variables;
+  const resumeToken = scheduledResume ? randomUUID() : undefined;
+  if (resumeToken) variables[RESUME_TOKEN_KEY] = resumeToken;
+
+  if (!(await updateFlowRun(flowRunId, { currentNodeId: nextNodeId, variables, status }))) return false;
+
+  if (scheduledResume) {
+    await scheduleDelayedFlowResume(
+      { tenantId, conversationId, flowRunId, targetNodeId: scheduledResume.targetNodeId, resumeToken },
+      scheduledResume.delaySeconds
+    );
+  }
+  return true;
+}
+
+/** Closes a run whose step failed, so it no longer blocks or captures the contact's next flow. Never throws. */
+async function failFlowRun(flowRunId: string): Promise<void> {
+  await endFlowRun(flowRunId, "failed").catch((err) => {
+    console.error(`[flow-engine] could not mark run ${flowRunId} failed:`, err);
+  });
+}
+
+/** Persisted status of a pass: "waiting" and "awaiting_delivery" are both a run still in progress. */
+const persistedStatus = (
+  status: "running" | "waiting" | "awaiting_delivery" | "completed" | "handed_off"
+): "running" | "completed" | "handed_off" =>
+  status === "awaiting_delivery" || status === "waiting" ? "running" : status;
+
+/**
+ * Worker for wait-node timers. A failed step is logged and its run is closed, never retried: some of its messages
+ * may have gone out. Only a conversation that is busy right now throws, so the queue tries again shortly.
+ */
+export async function resumeDelayedFlow(job: DelayedFlowJobData): Promise<void> {
+  let outcome: FlowRunOutcome;
+  try {
+    outcome = await runFlowForConversation({
+      tenantId: job.tenantId,
+      conversationId: job.conversationId,
+      defaultFlowId: null,
+      resume: { nodeId: job.targetNodeId, flowRunId: job.flowRunId, token: job.resumeToken },
+    });
+  } catch (err) {
+    console.error(`[flow-delay-worker] Error resuming flow for conversation ${job.conversationId}:`, err);
+    return;
+  }
+  if (outcome.status === "skipped" && outcome.reason === "locked") {
+    throw new Error(`Conversation ${job.conversationId} is busy; the flow timer will be retried`);
+  }
+}
 
 /**
  * Called from the webhook handler after an inbound message is persisted,
@@ -115,13 +241,16 @@ export async function runFlowForConversation(params: {
   conversationId: string;
   defaultFlowId: string | null;
   incomingText?: string;
-  resumeAtNodeId?: string;
+  /** Set by a wait timer: continue at this node, but only in the run (and at the wait) the timer belongs to. */
+  resume?: { nodeId: string; flowRunId: string; token?: string };
   /** Set by the campaign sender so the run's answers can be exported per recipient. */
   campaign?: { campaignId: string; recipientId: string };
   /** Set when the customer tapped a quick-reply button on a carousel card. */
   carouselReply?: CarouselReply;
 }): Promise<FlowRunOutcome> {
-  const { tenantId, conversationId, defaultFlowId, incomingText, resumeAtNodeId, campaign, carouselReply } = params;
+  const { tenantId, conversationId, defaultFlowId, incomingText, resume, campaign, carouselReply } = params;
+  // A campaign or a timer starts the pass on our initiative; anything else answers the customer.
+  const purpose: MessagePurpose = campaign || resume ? "automated" : "reply";
 
   const result = await withLock<FlowRunOutcome>(`flow-lock:${conversationId}`, 10_000, async () => {
     // A person owns this case (hand-off, assignment, claim or reply): the bot stays out of it.
@@ -131,6 +260,10 @@ export async function runFlowForConversation(params: {
     }
 
     let flowRun = await getActiveFlowRun(conversationId);
+
+    if (resume && (flowRun?.id !== resume.flowRunId || flowRun.variables?.[RESUME_TOKEN_KEY] !== resume.token)) {
+      return { status: "skipped", reason: "stale_timer" };
+    }
 
     // A campaign's flow always wins over a leftover run of another flow on the same conversation.
     if (flowRun && campaign && defaultFlowId && flowRun.flow_id !== defaultFlowId) {
@@ -200,89 +333,77 @@ export async function runFlowForConversation(params: {
         : {}),
     };
 
-    const advance = await advanceFlow(
-      flow.definition,
-      { currentNodeId: flowRun.current_node_id, variables: mergedVariables },
-      incomingText,
-      resumeAtNodeId,
-      { tenantId, conversationId }
-    );
-
-    // An agent may have taken the case while this pass was computing (AI/RAG nodes are slow):
-    // drop the bot's messages instead of talking over them.
-    if (advance.outboundMessages.length > 0 && (await isBotPaused(tenantId, conversationId))) {
-      await updateFlowRun(flowRun.id, { currentNodeId: flowRun.current_node_id, variables: flowRun.variables ?? {}, status: "handed_off" });
-      return { status: "skipped", reason: "handed_off" };
-    }
-
-    // Send messages and record providerMessageId
-    let lastProviderMessageId: string | undefined;
-    // The first message of the pass is the one a campaign recipient is tracked by
-    let firstProviderMessageId: string | undefined;
-
+    let advance: AdvanceResult;
+    let sent: FlowSendResult;
     try {
-      for (const msg of advance.outboundMessages) {
-        if (msg.type === "text") {
-          const sent = await sendOutboundMessage({ tenantId, conversationId, text: msg.text });
-          lastProviderMessageId = sent.provider_message_id;
-          firstProviderMessageId ??= sent.provider_message_id;
-        } else if (msg.type === "template") {
-          const sent = await sendOutboundMessage({
-            tenantId,
-            conversationId,
-            type: "template",
-            templateName: msg.templateName,
-            templateLanguage: msg.templateLanguage,
-            templateParams: msg.templateParams,
-            headerType: msg.headerType,
-            headerValue: msg.headerValue,
-            mediaStorageKey: msg.mediaStorageKey,
-            filename: msg.filename,
-            carouselCards: msg.carouselCards,
-          });
-          lastProviderMessageId = sent.provider_message_id;
-          firstProviderMessageId ??= sent.provider_message_id;
-        }
+      advance = await advanceFlow(
+        flow.definition,
+        { currentNodeId: flowRun.current_node_id, variables: mergedVariables },
+        incomingText,
+        resume?.nodeId,
+        { tenantId, conversationId }
+      );
+
+      // An agent may have taken the case while this pass was computing (AI/RAG nodes are slow):
+      // drop the bot's messages instead of talking over them.
+      if (advance.outboundMessages.length > 0 && (await isBotPaused(tenantId, conversationId))) {
+        await updateFlowRun(flowRun.id, {
+          currentNodeId: flowRun.current_node_id,
+          variables: flowRun.variables ?? {},
+          status: "handed_off",
+        });
+        return { status: "skipped", reason: "handed_off" };
       }
-    } catch (err) {
-      // The send was rejected (e.g. 24h window closed, unreachable header media). Don't leave the run
-      // "running" — a later campaign would resume this flow instead of starting its own.
-      await endFlowRun(flowRun.id, "failed").catch((e) => {
-        console.error(`[flow-engine] could not mark run ${flowRun!.id} failed:`, e);
+
+      // The customer wrote while the flow waits: the timer already armed for this wait still stands.
+      if (
+        !resume &&
+        advance.status === "waiting" &&
+        advance.outboundMessages.length === 0 &&
+        advance.nextNodeId === flowRun.current_node_id &&
+        flowRun.variables?.[RESUME_TOKEN_KEY]
+      ) {
+        return { status: "sent" }; // nothing new went out, but the flow is running as designed
+      }
+
+      sent = await sendFlowMessages({
+        tenantId,
+        conversationId,
+        flowRunId: flowRun.id,
+        purpose,
+        messages: advance.outboundMessages,
       });
-      throw err;
-    }
-
-    const updatedVariables = { ...advance.variables };
-    if (lastProviderMessageId) {
-      updatedVariables["_last_wamid"] = lastProviderMessageId;
-    }
-
-    // Schedule delayed job if wait/retry node was hit
-    if (advance.scheduledResume) {
-      await scheduleDelayedFlowResume(
-        {
+      const saved =
+        !sent.runEnded &&
+        (await saveFlowProgress({
           tenantId,
           conversationId,
           flowRunId: flowRun.id,
-          targetNodeId: advance.scheduledResume.targetNodeId,
-        },
-        advance.scheduledResume.delaySeconds
-      );
+          nextNodeId: advance.nextNodeId,
+          variables: sent.lastProviderMessageId
+            ? { ...advance.variables, _last_wamid: sent.lastProviderMessageId }
+            : advance.variables,
+          status: persistedStatus(advance.status),
+          scheduledResume: advance.scheduledResume,
+        }));
+      if (!saved) {
+        return sent.firstProviderMessageId
+          ? { status: "sent", providerMessageId: sent.firstProviderMessageId }
+          : { status: "skipped", reason: "run_ended" };
+      }
+    } catch (err) {
+      // A step threw or a send was refused (24h window closed, opted out, unreachable header media). Don't leave
+      // the run "running": a later campaign would resume this flow instead of starting its own.
+      await failFlowRun(flowRun.id);
+      throw err;
     }
-
-    await updateFlowRun(flowRun.id, {
-      currentNodeId: advance.nextNodeId,
-      variables: updatedVariables,
-      status: advance.status === "awaiting_delivery" || advance.status === "waiting" ? "running" : advance.status,
-    });
 
     if (advance.status === "handed_off") {
       await applyHandoff({
         tenantId,
         conversationId,
         request: advance.handoff,
-        variables: updatedVariables,
+        variables: advance.variables,
         contactKeys: Object.keys(contactAttributes),
         flowName: flow.name,
       });
@@ -302,8 +423,8 @@ export async function runFlowForConversation(params: {
     }
 
     // A flow that starts with a wait/delay node sends nothing yet but is running as designed.
-    if (!firstProviderMessageId && !advance.scheduledResume) return { status: "skipped", reason: "nothing_sent" };
-    return { status: "sent", providerMessageId: firstProviderMessageId };
+    if (!sent.firstProviderMessageId && !advance.scheduledResume) return { status: "skipped", reason: "nothing_sent" };
+    return { status: "sent", providerMessageId: sent.firstProviderMessageId };
   });
 
   if (result === "locked") {
@@ -339,64 +460,52 @@ export async function handleDeliveryStatusCallback(params: {
 
     const normalizedStatus = status === "read" ? "delivered" : status;
 
-    const advance = await resumeFlowOnDeliveryStatus(
-      flow.definition,
-      { currentNodeId: flowRun.current_node_id, variables: flowRun.variables },
-      normalizedStatus,
-      { code: errorCode, message: errorMessage }
-    );
+    let advance: AdvanceResult;
+    try {
+      advance = await resumeFlowOnDeliveryStatus(
+        flow.definition,
+        { currentNodeId: flowRun.current_node_id, variables: flowRun.variables },
+        normalizedStatus,
+        { code: errorCode, message: errorMessage }
+      );
 
-    // The flow's own message failed and the node has no failure path: end the run, otherwise it
-    // stays "running" and the next campaign to this contact resumes it instead of its own flow.
-    if (
-      status === "failed" &&
-      flowRun.variables?._last_wamid === params.providerMessageId &&
-      advance.outboundMessages.length === 0 &&
-      advance.nextNodeId === flowRun.current_node_id
-    ) {
-      console.warn(`[flow-engine] message failed (${errorCode ?? "unknown"}) — ending flow run ${flowRun.id}`);
-      await endFlowRun(flowRun.id, "failed");
-      return;
-    }
+      // The receipt moved nothing: the run is not waiting for one at this node.
+      const unchanged = advance.outboundMessages.length === 0 && advance.nextNodeId === flowRun.current_node_id;
 
-    // Send any subsequent messages along the chosen path
-    for (const msg of advance.outboundMessages) {
-      if (msg.type === "text") {
-        await sendOutboundMessage({ tenantId, conversationId, text: msg.text });
-      } else if (msg.type === "template") {
-        await sendOutboundMessage({
-          tenantId,
-          conversationId,
-          type: "template",
-          templateName: msg.templateName,
-          templateLanguage: msg.templateLanguage,
-          templateParams: msg.templateParams,
-          headerType: msg.headerType,
-          headerValue: msg.headerValue,
-          mediaStorageKey: msg.mediaStorageKey,
-          filename: msg.filename,
-          carouselCards: msg.carouselCards,
-        });
+      // The flow's own message failed and the node has no failure path: end the run, otherwise it
+      // stays "running" and the next campaign to this contact resumes it instead of its own flow.
+      if (unchanged && status === "failed" && flowRun.variables?._last_wamid === params.providerMessageId) {
+        console.warn(`[flow-engine] message failed (${errorCode ?? "unknown"}) — ending flow run ${flowRun.id}`);
+        await endFlowRun(flowRun.id, "failed");
+        return;
       }
-    }
+      // Leave the run as it is, so a wait timer already armed for it still matches.
+      if (unchanged && !advance.scheduledResume) return;
 
-    if (advance.scheduledResume) {
-      await scheduleDelayedFlowResume(
-        {
+      // Send any subsequent messages along the chosen path
+      const sent = await sendFlowMessages({
+        tenantId,
+        conversationId,
+        flowRunId: flowRun.id,
+        purpose: "automated",
+        messages: advance.outboundMessages,
+      });
+      const saved =
+        !sent.runEnded &&
+        (await saveFlowProgress({
           tenantId,
           conversationId,
           flowRunId: flowRun.id,
-          targetNodeId: advance.scheduledResume.targetNodeId,
-        },
-        advance.scheduledResume.delaySeconds
-      );
+          nextNodeId: advance.nextNodeId,
+          variables: advance.variables,
+          status: persistedStatus(advance.status),
+          scheduledResume: advance.scheduledResume,
+        }));
+      if (!saved) return;
+    } catch (err) {
+      await failFlowRun(flowRun.id);
+      throw err;
     }
-
-    await updateFlowRun(flowRun.id, {
-      currentNodeId: advance.nextNodeId,
-      variables: advance.variables,
-      status: advance.status === "awaiting_delivery" || advance.status === "waiting" ? "running" : advance.status,
-    });
 
     // A "delivered"/"failed" branch can end in a hand-off node too; it needs the same treatment.
     if (advance.status === "handed_off") {

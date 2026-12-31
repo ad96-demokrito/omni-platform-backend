@@ -384,13 +384,34 @@ export async function endFlowRun(flowRunId: string, status: "completed" | "faile
   );
 }
 
+/** Ends every running flow of a contact (they opted out). */
+export async function endFlowRunsForContact(tenantId: string, contactId: string): Promise<void> {
+  await query(
+    `UPDATE flow_runs fr SET status = 'completed', updated_at = now()
+     FROM conversations c
+     WHERE c.id = fr.conversation_id AND c.tenant_id = $1 AND c.contact_id = $2 AND fr.status = 'running'`,
+    [tenantId, contactId]
+  );
+}
+
+export async function isFlowRunActive(flowRunId: string): Promise<boolean> {
+  const row = await queryOne("SELECT 1 FROM flow_runs WHERE id = $1 AND status = 'running'", [flowRunId]);
+  return row !== null;
+}
+
+/**
+ * Saves a pass's result. Returns false, changing nothing, when the run ended meanwhile (for example the customer
+ * sent STOP), so a pass in progress never brings an ended run back.
+ */
 export async function updateFlowRun(
   flowRunId: string,
   updates: { currentNodeId: string | null; variables: Record<string, any>; status: FlowRun["status"] }
-): Promise<void> {
-  await query(
+): Promise<boolean> {
+  const rows = await query(
     `UPDATE flow_runs SET current_node_id = $1, variables = $2, status = $3, updated_at = now()
-     WHERE id = $4`,
+     WHERE id = $4 AND status = 'running'
+     RETURNING id`,
     [updates.currentNodeId, updates.variables, updates.status, flowRunId]
   );
+  return rows.length > 0;
 }

@@ -2058,7 +2058,7 @@
                 "send"
               ]
             },
-            "description": ""
+            "description": "Sends a draft once. A campaign that is not a draft (already sent, or being sent) answers 409. If the campaign cannot start (channel disconnected, flow not published) it stays a draft. WARNING: on a connected number this sends real messages."
           },
           "response": [],
           "event": [
@@ -2068,6 +2068,43 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status 200', () => pm.response.code === 200);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send Broadcast Campaign Again (409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/send",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "send"
+              ]
+            },
+            "description": "Run after Send Broadcast Campaign: the second send is refused and nobody is messaged twice (plan 029, S1)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', () => pm.response.to.have.status(409));"
                 ]
               }
             }

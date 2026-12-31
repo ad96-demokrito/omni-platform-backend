@@ -1,9 +1,18 @@
 import { query } from "../../db/pool";
+import { endFlowRunsForContact } from "../flows/flows.service";
 
 export type OptInStatus = "opted_in" | "opted_out" | "unknown";
 export type OptInSource = "inbound_message" | "keyword" | "agent" | "import";
 
-const OPT_OUT_KEYWORDS = new Set(["stop", "stop all", "unsubscribe", "opt out", "optout", "cancel subscription"]);
+const OPT_OUT_KEYWORDS = new Set([
+  "stop",
+  "stop all",
+  "stop promotions", // label of Meta's ready-made opt-out button on marketing templates
+  "unsubscribe",
+  "opt out",
+  "optout",
+  "cancel subscription",
+]);
 const OPT_IN_KEYWORDS = new Set(["start", "unstop", "subscribe", "opt in", "optin", "resume"]);
 
 /**
@@ -18,7 +27,10 @@ export function parseOptKeyword(text: string | null | undefined): "opt_out" | "o
   return null;
 }
 
-/** Explicit consent change (keyword reply or agent action). Always overrides the previous state. */
+/**
+ * Explicit consent change (keyword reply or agent action). Always overrides the previous state.
+ * Opting out also ends the contact's running flows, so their waiting steps never go out.
+ */
 export async function setContactOptIn(
   tenantId: string,
   contactId: string,
@@ -32,7 +44,9 @@ export async function setContactOptIn(
       RETURNING id`,
     [status, source, contactId, tenantId]
   );
-  return rows.length > 0;
+  if (rows.length === 0) return false;
+  if (status === "opted_out") await endFlowRunsForContact(tenantId, contactId);
+  return true;
 }
 
 /**
@@ -51,6 +65,14 @@ export async function markContactsOptedIn(
       WHERE tenant_id = $1 AND id = ANY($2::uuid[]) AND opt_in_status <> 'opted_out'`,
     [tenantId, contactIds, source]
   );
+}
+
+export async function isContactOptedOut(tenantId: string, contactId: string): Promise<boolean> {
+  const rows = await query(
+    "SELECT 1 FROM contacts WHERE id = $1 AND tenant_id = $2 AND opt_in_status = 'opted_out'",
+    [contactId, tenantId]
+  );
+  return rows.length > 0;
 }
 
 /** A customer who writes to the business first has opened the conversation, so mark consent unless one exists. */

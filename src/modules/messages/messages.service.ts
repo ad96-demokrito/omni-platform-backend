@@ -27,7 +27,19 @@ import { indexMessage } from "../search/search.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import { dispatchWebhookEvent } from "../webhooks/outgoing-webhooks.service";
 import { assertWithinLimit, recordUsage } from "../billing/plan-limits.service";
+import type { OptInStatus } from "../contacts/opt-in";
 import { logger } from "../../utils/logger";
+
+/**
+ * Why a message is sent, which decides whether an opt-out blocks it:
+ *   agent     - a person (or the tenant's own API client) replying in a conversation
+ *   reply     - the bot answering a message the customer just sent
+ *   automated - campaigns, drips, and flow steps started by a timer or a delivery receipt; blocked after STOP
+ */
+export type MessagePurpose = "agent" | "reply" | "automated";
+
+export const OPTED_OUT_CODE = "OPTED_OUT";
+export const OPTED_OUT_MESSAGE = "Not sent: contact opted out of messages";
 
 /**
  * Messages live in MongoDB, not Postgres — per architecture doc §3, chat
@@ -304,6 +316,7 @@ export async function recordInboundMessage(params: {
 export async function sendOutboundMessage(params: {
   tenantId: string;
   conversationId: string;
+  purpose: MessagePurpose;
   senderUserId?: string;
   text?: string;
   type?: "text" | "template" | "image" | "document" | "audio" | "video" | "sticker";
@@ -321,6 +334,7 @@ export async function sendOutboundMessage(params: {
   const {
     tenantId,
     conversationId,
+    purpose,
     senderUserId,
     text,
     type = "text",
@@ -345,15 +359,21 @@ export async function sendOutboundMessage(params: {
   const conversation = await queryOne<{
     channel_id: string;
     contact_external_id: string;
+    opt_in_status: OptInStatus;
     last_inbound_at: string | null;
   }>(
-    `SELECT c.channel_id, c.last_inbound_at, ct.external_id AS contact_external_id
+    `SELECT c.channel_id, c.last_inbound_at, ct.external_id AS contact_external_id, ct.opt_in_status
      FROM conversations c
      JOIN contacts ct ON ct.id = c.contact_id
      WHERE c.id = $1 AND c.tenant_id = $2`,
     [conversationId, tenantId]
   );
   if (!conversation) throw new Error("Conversation not found");
+
+  // Read with the send itself, not when a recipient list or a timer was created: STOP may have arrived since.
+  if (purpose === "automated" && conversation.opt_in_status === "opted_out") {
+    throw Object.assign(new Error(OPTED_OUT_MESSAGE), { status: 422, code: OPTED_OUT_CODE });
+  }
 
   const channel = await getChannelWithCredentials(tenantId, conversation.channel_id);
   if (!channel) throw new Error("Channel not found");

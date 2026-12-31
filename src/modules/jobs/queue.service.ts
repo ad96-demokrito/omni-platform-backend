@@ -5,6 +5,8 @@ export interface DelayedFlowJobData {
   conversationId: string;
   flowRunId: string;
   targetNodeId: string;
+  /** Matches the token stored on the run; a timer the run has moved past no longer matches. Absent on older jobs. */
+  resumeToken?: string;
   retryAttempt?: number;
 }
 
@@ -30,6 +32,9 @@ const connection = parseRedisOptions(redisUrl);
 export const flowDelayQueue = new Queue<DelayedFlowJobData>("flow-delayed-queue", {
   connection,
   defaultJobOptions: {
+    // Only a busy conversation is retried (see resumeDelayedFlow); the lock lasts 10 seconds at most.
+    attempts: 5,
+    backoff: { type: "exponential", delay: 2000 },
     removeOnComplete: 100,
     removeOnFail: 200,
   },

@@ -293,16 +293,16 @@ async function processInboundWebhook(
       continue;
     }
 
-    // Consent: STOP / START replies change the contact's opt-in state; any other first message from the customer
-    // counts as them opening the conversation. Flows still run, so a tenant can answer the keyword.
-    const optKeyword = msg.type === "text" ? parseOptKeyword(msg.text) : null;
-    if (optKeyword) {
-      await setContactOptIn(
-        channel.tenant_id,
-        contact.id,
-        optKeyword === "opt_out" ? "opted_out" : "opted_in",
-        "keyword"
-      );
+    // Consent: STOP (typed, or tapped on a button) opts the contact out, ends their running flow and starts no
+    // new one. START must be typed: a flow button that happens to be labelled "Start" is not consent. Any other
+    // first message from the customer counts as them opening the conversation.
+    const optKeyword = msg.type === "text" || msg.type === "button" ? parseOptKeyword(msg.text) : null;
+    if (optKeyword === "opt_out") {
+      await setContactOptIn(channel.tenant_id, contact.id, "opted_out", "keyword");
+      continue;
+    }
+    if (optKeyword === "opt_in" && msg.type === "text") {
+      await setContactOptIn(channel.tenant_id, contact.id, "opted_in", "keyword");
     } else {
       await markOptedInFromInboundMessage(channel.tenant_id, contact.id);
     }

@@ -57,10 +57,10 @@ import { ensureSearchIndices } from "./db/elasticsearch";
 import { realtimeGateway } from "./modules/realtime/websocket.service";
 import { getPendingMigrations, describeBuild } from "./db/migration-status";
 
-import { runFlowForConversation } from "./modules/flows/flow-engine-runner";
+import { resumeDelayedFlow } from "./modules/flows/flow-engine-runner";
 import { initFlowDelayWorker, initHandoffTimeoutWorker } from "./modules/jobs/queue.service";
 import { resumeBotAfterHandoffTimeout } from "./modules/conversations/conversations.service";
-import { sendOutboundMessage } from "./modules/messages/messages.service";
+import { OPTED_OUT_CODE, sendOutboundMessage } from "./modules/messages/messages.service";
 import { assertBillingConfig } from "./modules/billing/config";
 import { planLifecycleMode, processPlanLifecycle } from "./modules/billing/plan-lifecycle.service";
 import { healthRouter } from "./modules/whatsapp-health/health.routes";
@@ -353,18 +353,7 @@ if (healthReconcileEnabled()) {
 /**
  * Initialize BullMQ Flow Delay Worker for Wait nodes & automated retry loops
  */
-initFlowDelayWorker(async (jobData) => {
-  try {
-    await runFlowForConversation({
-      tenantId: jobData.tenantId,
-      conversationId: jobData.conversationId,
-      defaultFlowId: null,
-      resumeAtNodeId: jobData.targetNodeId,
-    });
-  } catch (err) {
-    console.error(`[flow-delay-worker] Error resuming flow for conversation ${jobData.conversationId}:`, err);
-  }
-});
+initFlowDelayWorker(resumeDelayedFlow);
 
 /**
  * Hand-off timeout: when nobody took a handed-off case in time, give it back to the bot and, if the
@@ -376,7 +365,11 @@ initHandoffTimeoutWorker(async (jobData) => {
     await sendOutboundMessage({
       tenantId: jobData.tenantId,
       conversationId: jobData.conversationId,
+      purpose: "automated",
       text: jobData.timeoutMessage,
+    }).catch((err) => {
+      // Expected when the customer opted out while waiting; anything else is retried.
+      if ((err as { code?: string }).code !== OPTED_OUT_CODE) throw err;
     });
   }
 });

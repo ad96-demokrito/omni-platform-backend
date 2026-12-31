@@ -6,6 +6,7 @@ import {
 import {
   getCampaign,
   getCampaignByIdUnscoped,
+  claimCampaign,
   setCampaignStatus,
   getRecipientsByStatus,
   getDueDripRecipients,
@@ -16,6 +17,7 @@ import {
   startDripCampaign,
   finalizeFinishedDripCampaigns,
   Campaign,
+  SendableRecipient,
 } from "./campaigns.service";
 import {
   BroadcastDefinition,
@@ -25,7 +27,8 @@ import {
   normalizeDripSteps,
 } from "./campaigns.types";
 import { findOrCreateOpenConversation } from "../conversations/conversations.service";
-import { sendOutboundMessage } from "../messages/messages.service";
+import { isContactOptedOut } from "../contacts/opt-in";
+import { OPTED_OUT_MESSAGE, sendOutboundMessage } from "../messages/messages.service";
 import { logger } from "../../utils/logger";
 import { runFlowForConversation, FlowRunSkipReason } from "../flows/flow-engine-runner";
 import { getFlow } from "../flows/flows.service";
@@ -57,9 +60,19 @@ const SKIP_REASON_LABELS: Record<FlowRunSkipReason, string> = {
   no_flow: "no flow is configured",
   flow_unpublished: "flow is missing or not published",
   nothing_sent: "the flow produced no message to send",
+  stale_timer: "the flow has already moved on",
+  run_ended: "the contact's flow was stopped",
 };
 
-const OPTED_OUT_ERROR = "Not sent: contact opted out of messages";
+/**
+ * Why this recipient must not be messaged, or null. Consent is read now, not when the list was loaded, because STOP
+ * can arrive while a long campaign is running.
+ */
+async function sendBlockReason(tenantId: string, recipient: SendableRecipient): Promise<string | null> {
+  if (!recipient.in_workspace) return "Not sent: contact does not belong to this workspace";
+  if (await isContactOptedOut(tenantId, recipient.contact_id)) return OPTED_OUT_MESSAGE;
+  return null;
+}
 
 const describeSkipReason = (reason: FlowRunSkipReason) => SKIP_REASON_LABELS[reason] ?? reason;
 
@@ -73,11 +86,12 @@ function resolveFinalCampaignStatus(sent: number, failed: number): "completed" |
  * Sends a 'broadcast' or 'flow' campaign to every pending recipient, right now.
  * When a flow is configured, it instantiates the conversation and executes the
  * visual flow engine pass (templates, buttons, wait timers, retries) for each contact.
+ * Returns null when the campaign is not a draft (already sending or finished), which makes a double click harmless.
  */
 export async function sendBroadcastNow(
   tenantId: string,
   campaignId: string
-): Promise<{ sent: number; failed: number }> {
+): Promise<{ sent: number; failed: number } | null> {
   const campaign = await getCampaign(tenantId, campaignId);
   if (!campaign) throw new Error("Campaign not found");
   if (campaign.type !== "broadcast" && campaign.type !== "flow") {
@@ -98,7 +112,8 @@ export async function sendBroadcastNow(
     }
   }
 
-  await setCampaignStatus(campaignId, "sending");
+  // Last, so a campaign that cannot start stays a draft and can be sent once the problem is fixed.
+  if (!(await claimCampaign(tenantId, campaignId))) return null;
 
   const recipients = await getRecipientsByStatus(campaignId, "pending");
   let sent = 0;
@@ -107,12 +122,14 @@ export async function sendBroadcastNow(
 
   try {
     for (const recipient of recipients) {
-      if (recipient.opt_in_status === "opted_out") {
-        await markRecipientFailed(recipient.id, OPTED_OUT_ERROR);
-        failed++;
-        continue;
-      }
       try {
+        const blocked = await sendBlockReason(tenantId, recipient);
+        if (blocked) {
+          await markRecipientFailed(recipient.id, blocked);
+          failed++;
+          continue;
+        }
+
         const recipientVars = {
           name: recipient.name || "",
           phone: recipient.external_id || "",
@@ -180,6 +197,7 @@ export async function sendBroadcastNow(
           const sentMessage = await sendOutboundMessage({
             tenantId,
             conversationId: conversation.id,
+            purpose: "automated",
             type: "template",
             templateName: definition.templateName,
             templateLanguage: definition.templateLanguage || "en",
@@ -205,6 +223,7 @@ export async function sendBroadcastNow(
           const sentMessage = await sendOutboundMessage({
             tenantId,
             conversationId: conversation.id,
+            purpose: "automated",
             text: interpolate(definition.text || "", recipientVars),
           });
           await recordAcceptedSend(recipient.id, tenantId, sentMessage.provider_message_id);
@@ -236,12 +255,14 @@ export async function processDueDripSteps(): Promise<{ processed: number; failed
   let failed = 0;
 
   for (const recipient of due) {
-    if (recipient.opt_in_status === "opted_out") {
-      await markRecipientFailed(recipient.id, OPTED_OUT_ERROR);
-      failed++;
-      continue;
-    }
     try {
+      const blocked = await sendBlockReason(recipient.campaign_tenant_id, recipient);
+      if (blocked) {
+        await markRecipientFailed(recipient.id, blocked);
+        failed++;
+        continue;
+      }
+
       const campaign = await getCampaignByIdUnscoped(recipient.campaign_id);
       if (!campaign) {
         await markRecipientFailed(recipient.id, "Campaign no longer exists");
@@ -299,6 +320,7 @@ export async function processDueDripSteps(): Promise<{ processed: number; failed
       await sendOutboundMessage({
         tenantId: campaign.tenant_id,
         conversationId: conversation.id,
+        purpose: "automated",
         text,
       });
       dripLog.info("drip step sent and stored in the inbox", {

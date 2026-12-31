@@ -2,6 +2,7 @@ import { query, queryOne, withTransaction } from "../../db/pool";
 import { BroadcastDefinition, DripDefinition, DripStep, FlowCampaignDefinition } from "./campaigns.types";
 import { getContactIdsByFilter } from "../contacts/contacts.service";
 import { getDripSchedulerStatus } from "./drip-scheduler-status";
+import { httpError, isUuid } from "../../utils/http-error";
 
 export interface Campaign {
   id: string;
@@ -53,7 +54,8 @@ export interface CampaignRecipient {
 /**
  * Creates the campaign plus one campaign_recipients row per targeted contact.
  * Audience can be supplied as an explicit contactIds array OR resolved dynamically
- * via tag / channel filtering.
+ * via tag / channel filtering. Every recipient must be a contact of this workspace and channel:
+ * one id that is not rejects the whole campaign.
  */
 export async function createCampaign(params: {
   tenantId: string;
@@ -66,18 +68,29 @@ export async function createCampaign(params: {
 }): Promise<Campaign> {
   const { tenantId, channelId, name, type, definition, tags } = params;
   let contactIds = params.contactIds || [];
+  if (!Array.isArray(contactIds) || !contactIds.every(isUuid)) {
+    throw httpError(400, "contactIds must be a list of valid contacts");
+  }
+  if (!isUuid(channelId)) throw httpError(400, "Channel not found");
 
   // If no explicit contact IDs are given, resolve from audience tags
   if (contactIds.length === 0) {
     const audienceTags = tags || (definition as any)?.tags;
     contactIds = await getContactIdsByFilter(tenantId, { channelId, tags: audienceTags });
   }
+  const uniqueContactIds = [...new Set(contactIds.map((id) => id.toLowerCase()))];
 
   if (contactIds.length === 0) {
     throw new Error("No contacts match the specified audience criteria or tag filter");
   }
 
   return withTransaction(async (client) => {
+    const channel = await client.query("SELECT 1 FROM channels WHERE id = $1 AND tenant_id = $2", [
+      channelId,
+      tenantId,
+    ]);
+    if (channel.rows.length === 0) throw httpError(400, "Channel not found");
+
     const campaignResult = await client.query(
       `INSERT INTO campaigns (tenant_id, channel_id, name, type, definition)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
@@ -85,16 +98,17 @@ export async function createCampaign(params: {
     );
     const campaign = campaignResult.rows[0] as Campaign;
 
-    for (const contactId of contactIds) {
-      await client.query(
-        `INSERT INTO campaign_recipients (campaign_id, contact_id, next_send_at)
-         VALUES ($1, $2, now())
-         ON CONFLICT (campaign_id, contact_id) DO NOTHING`,
-        [campaign.id, contactId]
-      );
+    const inserted = await client.query(
+      `INSERT INTO campaign_recipients (campaign_id, contact_id, next_send_at)
+       SELECT $1, id, now() FROM contacts
+       WHERE tenant_id = $2 AND channel_id = $3 AND id = ANY($4::uuid[])`,
+      [campaign.id, tenantId, channelId, uniqueContactIds]
+    );
+    if (inserted.rowCount !== uniqueContactIds.length) {
+      throw httpError(400, "Some contacts do not belong to this workspace and channel");
     }
 
-    campaign.total_recipients = contactIds.length;
+    campaign.total_recipients = uniqueContactIds.length;
     campaign.sent_count = 0;
     campaign.failed_count = 0;
 
@@ -143,7 +157,7 @@ export async function getCampaignConsentSummary(
     `SELECT c.opt_in_status, COUNT(*)::text AS count
        FROM campaign_recipients cr
        JOIN campaigns camp ON camp.id = cr.campaign_id
-       JOIN contacts c ON c.id = cr.contact_id
+       JOIN contacts c ON c.id = cr.contact_id AND c.tenant_id = camp.tenant_id
       WHERE cr.campaign_id = $1 AND camp.tenant_id = $2
       GROUP BY c.opt_in_status`,
     [campaignId, tenantId]
@@ -241,8 +255,9 @@ export async function getCampaignRecipients(
   const stepsTotal = campaign.definition?.steps?.length ?? 0;
 
   const { status, search, limit = 50, offset = 0 } = options;
-  const conditions = ["cr.campaign_id = $1"];
-  const params: any[] = [campaignId];
+  // The contact's own tenant is checked too, so a recipient row can never reveal another workspace's contact.
+  const conditions = ["cr.campaign_id = $1", "ct.tenant_id = $2"];
+  const params: any[] = [campaignId, tenantId];
 
   if (status && status !== "all") {
     params.push(status);
@@ -265,9 +280,8 @@ export async function getCampaignRecipients(
   const total = countResult?.count || 0;
 
   // Query paginated rows
-  // Tenant and channel are bound (never interpolated) and scope the latest-conversation lookup.
-  const queryParams = [...params, tenantId, campaign.channel_id, limit, offset];
-  const tenantParam = `$${queryParams.length - 3}`;
+  // Tenant ($2) and channel are bound (never interpolated) and scope the latest-conversation lookup.
+  const queryParams = [...params, campaign.channel_id, limit, offset];
   const channelParam = `$${queryParams.length - 2}`;
   const limitParam = `$${queryParams.length - 1}`;
   const offsetParam = `$${queryParams.length}`;
@@ -296,7 +310,7 @@ export async function getCampaignRecipients(
     JOIN contacts ct ON ct.id = cr.contact_id
     LEFT JOIN LATERAL (
       SELECT id FROM conversations
-      WHERE contact_id = cr.contact_id AND tenant_id = ${tenantParam} AND channel_id = ${channelParam}
+      WHERE contact_id = cr.contact_id AND tenant_id = $2 AND channel_id = ${channelParam}
       ORDER BY created_at DESC LIMIT 1
     ) conv ON true
     WHERE ${conditions.join(" AND ")}
@@ -441,35 +455,51 @@ export async function getCampaignAnalytics(tenantId: string, campaignId: string)
   };
 }
 
+/**
+ * Atomically moves a draft broadcast or flow campaign to 'sending'. Returns false when it is no longer a draft, so of
+ * two simultaneous requests only one sends. Drips have their own claim (startDripCampaign).
+ */
+export async function claimCampaign(tenantId: string, campaignId: string): Promise<boolean> {
+  const rows = await query(
+    `UPDATE campaigns SET status = 'sending'
+     WHERE id = $1 AND tenant_id = $2 AND status = 'draft' AND type <> 'drip'
+     RETURNING id`,
+    [campaignId, tenantId]
+  );
+  return rows.length > 0;
+}
+
 export async function setCampaignStatus(campaignId: string, status: Campaign["status"]): Promise<void> {
   await query("UPDATE campaigns SET status = $1 WHERE id = $2", [status, campaignId]);
 }
 
+export type SendableRecipient = CampaignRecipient & {
+  external_id: string;
+  name: string | null;
+  attributes?: any;
+  /** False for a contact of another workspace, added before recipients were checked: never message it. */
+  in_workspace: boolean;
+};
+
 export async function getRecipientsByStatus(
   campaignId: string,
   status: CampaignRecipient["status"]
-): Promise<(CampaignRecipient & { external_id: string; name: string | null; attributes?: any; opt_in_status: string })[]> {
+): Promise<SendableRecipient[]> {
   return query(
-    `SELECT cr.*, c.external_id, c.name, c.attributes, c.opt_in_status
+    `SELECT cr.*, c.external_id, c.name, c.attributes, (c.tenant_id = camp.tenant_id) AS in_workspace
      FROM campaign_recipients cr
      JOIN contacts c ON c.id = cr.contact_id
+     JOIN campaigns camp ON camp.id = cr.campaign_id
      WHERE cr.campaign_id = $1 AND cr.status = $2`,
     [campaignId, status]
   );
 }
 
 /** Every recipient row (across all campaigns) whose next scheduled send is due now. */
-export async function getDueDripRecipients(): Promise<
-  (CampaignRecipient & {
-    external_id: string;
-    name: string | null;
-    attributes?: any;
-    campaign_id: string;
-    opt_in_status: string;
-  })[]
-> {
+export async function getDueDripRecipients(): Promise<(SendableRecipient & { campaign_tenant_id: string })[]> {
   return query(
-    `SELECT cr.*, c.external_id, c.name, c.attributes, c.opt_in_status
+    `SELECT cr.*, c.external_id, c.name, c.attributes, (c.tenant_id = camp.tenant_id) AS in_workspace,
+            camp.tenant_id AS campaign_tenant_id
      FROM campaign_recipients cr
      JOIN contacts c ON c.id = cr.contact_id
      JOIN campaigns camp ON camp.id = cr.campaign_id

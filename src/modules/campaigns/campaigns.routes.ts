@@ -201,7 +201,7 @@ campaignsRouter.post(
     } catch (err: any) {
       if (err?.code === "23503") {
         return res.status(400).json({
-          error: "channelId or one of contactIds does not refer to an existing record for this tenant",
+          error: "Some contacts do not belong to this workspace and channel",
         });
       }
       res.status(400).json({ error: err?.message || "Failed to create campaign" });
@@ -211,6 +211,7 @@ campaignsRouter.post(
 
 /**
  * Trigger send for a broadcast or flow campaign, or start a draft drip sequence.
+ * Only a draft can be sent; anything else answers 409.
  * A drip answers { sent: 0, failed: 0, started: true, scheduled } because its steps go out later.
  */
 campaignsRouter.post(
@@ -229,6 +230,7 @@ campaignsRouter.post(
       }
 
       const result = await sendBroadcastNow(tenantId, req.params.id);
+      if (!result) return res.status(409).json({ error: "This campaign has already been sent or is being sent" });
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to send campaign" });

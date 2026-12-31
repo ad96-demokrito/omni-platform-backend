@@ -187,6 +187,7 @@ conversationsRouter.post(
       const message = await sendOutboundMessage({
         tenantId: req.auth!.tenantId,
         conversationId: req.params.id,
+        purpose: "agent",
         senderUserId: req.auth!.userId,
         text: text?.trim(),
         type,
@@ -255,6 +256,7 @@ conversationsRouter.post(
       const message = await sendOutboundMessage({
         tenantId,
         conversationId,
+        purpose: "agent",
         senderUserId: req.auth!.userId,
         text: caption,
         type: messageType,
@@ -305,6 +307,7 @@ conversationsRouter.post(
       const message = await sendOutboundMessage({
         tenantId: req.auth!.tenantId,
         conversationId: req.params.id,
+        purpose: "agent",
         senderUserId: req.auth!.userId,
         type: "template",
         templateName,
