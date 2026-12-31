@@ -31,6 +31,12 @@ export function currencyForCountry(country: string | null | undefined): BillingC
   return (country && COUNTRY_CURRENCY[country.toUpperCase()]) || DEFAULT_BILLING_CURRENCY;
 }
 
+/** A workspace's currency; an older row without one gets its country's currency. */
+export function workspaceCurrency(country: string | null, storedCurrency: string | null): BillingCurrency {
+  const stored = storedCurrency?.trim().toUpperCase();
+  return isSupportedCurrency(stored) ? stored : currencyForCountry(country?.trim());
+}
+
 /** Which gateway collects a currency. Decided on the server; the browser never chooses. */
 export function gatewayForCurrency(currency: BillingCurrency): BillingGateway {
   return currency === "INR" ? "razorpay" : "stripe";

@@ -1874,6 +1874,36 @@
           ]
         },
         {
+          "name": "List Deals of a Contact",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/deals?contactId={{contactId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "deals"
+              ],
+              "query": [
+                {
+                  "key": "contactId",
+                  "value": "{{contactId}}"
+                }
+              ]
+            },
+            "description": "Can be combined with `stage`. 400 when `contactId` is not a valid id; an empty list for another workspace's contact."
+          },
+          "response": []
+        },
+        {
           "name": "List Deals",
           "request": {
             "method": "GET",

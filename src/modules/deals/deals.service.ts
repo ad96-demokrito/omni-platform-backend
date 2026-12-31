@@ -26,16 +26,16 @@ export async function createDeal(params: {
   return row!;
 }
 
-export async function listDeals(tenantId: string, stage?: string): Promise<Deal[]> {
-  if (stage) {
-    return query<Deal>(
-      "SELECT * FROM deals WHERE tenant_id = $1 AND stage = $2 ORDER BY updated_at DESC",
-      [tenantId, stage]
-    );
-  }
-  return query<Deal>("SELECT * FROM deals WHERE tenant_id = $1 ORDER BY updated_at DESC", [
-    tenantId,
-  ]);
+export async function listDeals(
+  tenantId: string,
+  filter: { stage?: string; contactId?: string } = {}
+): Promise<Deal[]> {
+  return query<Deal>(
+    `SELECT * FROM deals
+     WHERE tenant_id = $1 AND ($2::text IS NULL OR stage = $2) AND ($3::uuid IS NULL OR contact_id = $3)
+     ORDER BY updated_at DESC`,
+    [tenantId, filter.stage ?? null, filter.contactId ?? null]
+  );
 }
 
 export async function updateDealStage(

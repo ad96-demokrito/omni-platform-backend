@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { queryOne, withTransaction } from "../../db/pool";
 import { emailService } from "../email/email.service";
 import { logger } from "../../utils/logger";
-import { currencyForCountry } from "../billing/currency";
+import { currencyForCountry, workspaceCurrency } from "../billing/currency";
 
 const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me";
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d";
@@ -27,6 +27,8 @@ export interface UserProfile {
   createdAt: string;
   tenantName: string;
   tenantPlan: string;
+  /** The workspace's currency, for showing deal values. */
+  currency: string;
 }
 
 export class AuthError extends Error {}
@@ -162,6 +164,8 @@ export async function getProfile(
     created_at: string;
     tenant_name: string;
     tenant_plan: string;
+    billing_country: string | null;
+    billing_currency: string | null;
   }>(
     `SELECT
        u.id,
@@ -173,7 +177,9 @@ export async function getProfile(
        u.last_login_at,
        u.created_at,
        t.name AS tenant_name,
-       t.plan AS tenant_plan
+       t.plan AS tenant_plan,
+       t.billing_country,
+       t.billing_currency
      FROM users u
      JOIN tenants t ON t.id = u.tenant_id
      WHERE u.id = $1 AND u.tenant_id = $2`,
@@ -193,6 +199,7 @@ export async function getProfile(
     createdAt: row.created_at,
     tenantName: row.tenant_name,
     tenantPlan: row.tenant_plan,
+    currency: workspaceCurrency(row.billing_country, row.billing_currency),
   };
 }
 

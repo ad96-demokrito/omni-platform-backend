@@ -15,7 +15,7 @@ import {
   DEFAULT_BILLING_CURRENCY,
   currencyForCountry,
   gatewayForCurrency,
-  isSupportedCurrency,
+  workspaceCurrency,
   normalizeCountryCode,
 } from "./currency";
 import { sandboxEnabled, sellerDetails } from "./config";
@@ -258,10 +258,9 @@ export class BillingService {
     if (!row) throw httpError(404, "Workspace not found");
 
     const country = row.billing_country ? row.billing_country.trim().toUpperCase() : null;
-    const storedCurrency = row.billing_currency ? row.billing_currency.trim().toUpperCase() : "";
     return {
       country,
-      currency: isSupportedCurrency(storedCurrency) ? storedCurrency : currencyForCountry(country),
+      currency: workspaceCurrency(country, row.billing_currency),
       taxId: row.billing_tax_id,
       name: row.billing_name,
       address: row.billing_address,

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { AuthedRequest, requireAuth } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
+import { isUuid } from "../../utils/http-error";
 import { createDeal, listDeals, updateDealStage, getPipelineSummary } from "./deals.service";
 
 export const dealsRouter = Router();
@@ -9,8 +10,12 @@ dealsRouter.use(requireAuth);
 dealsRouter.get(
   "/",
   asyncHandler(async (req: AuthedRequest, res) => {
-    const stage = typeof req.query.stage === "string" ? req.query.stage : undefined;
-    res.json(await listDeals(req.auth!.tenantId, stage));
+    const stage = typeof req.query.stage === "string" && req.query.stage ? req.query.stage : undefined;
+    const { contactId } = req.query;
+    if (contactId !== undefined && !isUuid(contactId)) {
+      return res.status(400).json({ error: "contactId must be a valid id" });
+    }
+    res.json(await listDeals(req.auth!.tenantId, { stage, contactId }));
   })
 );
 
