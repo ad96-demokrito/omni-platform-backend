@@ -1,12 +1,12 @@
 import { randomUUID } from "crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { query, queryOne } from "../src/db/pool";
-import { processDueDripSteps } from "../src/modules/campaigns/campaign-sender";
 import { onSend, sentMessages, sentTo } from "./support/fakes";
 import {
   createContact,
   createUser,
   createWorkspace,
+  runCampaignWorker,
   startApi,
   tokenFor,
   TestApi,
@@ -57,15 +57,18 @@ describe("launching a campaign (S1)", () => {
 
     const results = await Promise.all([send(id), send(id)]);
 
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.map((r) => r.status).sort()).toEqual([202, 409]);
+    await runCampaignWorker(workspace);
     for (const contact of contacts) expect(sentTo(contact.phone)).toHaveLength(1);
   });
 
   it("refuses to send a finished campaign again", async () => {
     const contact = await createContact(workspace);
     const id = await createCampaign([contact]);
-    expect((await send(id)).status).toBe(200);
+    expect((await send(id)).status).toBe(202);
+    await runCampaignWorker(workspace);
     expect((await send(id)).status).toBe(409);
+    await runCampaignWorker(workspace);
     expect(sentTo(contact.phone)).toHaveLength(1);
   });
 
@@ -78,7 +81,7 @@ describe("launching a campaign (S1)", () => {
     } finally {
       await query("UPDATE channels SET status = 'active' WHERE id = $1", [workspace.channelId]);
     }
-    expect((await send(id)).status).toBe(200);
+    expect((await send(id)).status).toBe(202);
   });
 
   it("is limited to owners and admins of the same workspace", async () => {
@@ -153,6 +156,7 @@ describe("campaign recipients stay inside the workspace (S6)", () => {
     expect(list.body.recipients.map((r: { contact_id: string }) => r.contact_id)).toEqual([own.id]);
 
     await send(id);
+    await runCampaignWorker(workspace);
     expect(sentTo(foreign.phone)).toHaveLength(0);
     expect((await recipientOf(id, foreign.id))?.status).toBe("failed");
   });
@@ -182,6 +186,7 @@ describe("STOP during a campaign (S5)", () => {
       expect(await api.inbound(workspace, stopped, stop)).toBe(200);
     });
     await send(id);
+    await runCampaignWorker(workspace);
 
     expect(sentTo(stopped!.phone)).toHaveLength(0);
     expect(await recipientOf(id, stopped!.id)).toMatchObject({
@@ -196,14 +201,15 @@ describe("STOP during a campaign (S5)", () => {
     await api.inbound(workspace, contact, { type: "text", text: { body: "Hello" } });
     const id = await createCampaign([contact], {
       type: "drip",
-      definition: { steps: [{ delayHours: 0, text: "One" }, { delayHours: 0, text: "Two" }] },
+      definition: { steps: [{ delayHours: 0, text: "One" }, { delayHours: 1, text: "Two" }] },
     });
     await send(id);
-    await processDueDripSteps();
+    await runCampaignWorker(workspace);
     expect(sentTo(contact.phone).map((m) => m.text)).toEqual(["One"]);
 
     await api.inbound(workspace, contact, stopTyped);
-    await processDueDripSteps();
+    await query("UPDATE campaign_recipients SET next_send_at = now() WHERE campaign_id = $1", [id]);
+    await runCampaignWorker(workspace);
     expect(sentTo(contact.phone)).toHaveLength(1);
     expect((await recipientOf(id, contact.id))?.status).toBe("failed");
   });

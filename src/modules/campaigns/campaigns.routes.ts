@@ -5,12 +5,16 @@ import {
   createCampaign,
   listCampaigns,
   getCampaign,
+  Campaign,
   deleteCampaign,
   getCampaignRecipients,
   getCampaignAnalytics,
   getCampaignConsentSummary,
 } from "./campaigns.service";
-import { sendBroadcastNow, startDrip } from "./campaign-sender";
+import { assertCampaignCanSend, launchCampaign, startDrip } from "./campaign-sender";
+import { cancelCampaign, pauseCampaign, resumeCampaign, retryFailedRecipients } from "./campaign-queue";
+import { wakeCampaignWorker } from "./campaign-worker";
+import { httpError, isUuid } from "../../utils/http-error";
 import { DripStep, normalizeDripSteps } from "./campaigns.types";
 import {
   getCampaignExportData,
@@ -212,7 +216,8 @@ campaignsRouter.post(
 /**
  * Trigger send for a broadcast or flow campaign, or start a draft drip sequence.
  * Only a draft can be sent; anything else answers 409.
- * A drip answers { sent: 0, failed: 0, started: true, scheduled } because its steps go out later.
+ * Messages go out in the background, so both answers carry `sent: 0, failed: 0`:
+ *   broadcast/flow: 202 { queued }     drip: 200 { started: true, scheduled }
  */
 campaignsRouter.post(
   "/:id/send",
@@ -226,14 +231,115 @@ campaignsRouter.post(
       if (campaign.type === "drip") {
         const started = await startDrip(tenantId, campaign);
         if (!started) return res.status(409).json({ error: "This drip campaign has already been started" });
+        wakeCampaignWorker({ tenantId, channelId: campaign.channel_id });
         return res.json({ sent: 0, failed: 0, started: true, scheduled: started.scheduled });
       }
 
-      const result = await sendBroadcastNow(tenantId, req.params.id);
-      if (!result) return res.status(409).json({ error: "This campaign has already been sent or is being sent" });
-      res.json(result);
+      const launched = await launchCampaign(tenantId, campaign);
+      if (!launched) return res.status(409).json({ error: "This campaign has already been sent or is being sent" });
+      wakeCampaignWorker({ tenantId, channelId: campaign.channel_id });
+      res.status(202).json({ sent: 0, failed: 0, queued: launched.queued });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to send campaign" });
     }
+  })
+);
+
+/** The campaign of a control route; 404 also when it belongs to another workspace. */
+async function requireCampaign(req: AuthedRequest): Promise<Campaign> {
+  const campaign = isUuid(req.params.id) ? await getCampaign(req.auth!.tenantId, req.params.id) : null;
+  if (!campaign) throw httpError(404, "Campaign not found");
+  return campaign;
+}
+
+/** 409 for an action the campaign's current status does not allow. */
+const statusConflict = (message: string) => httpError(409, message, { code: "CAMPAIGN_STATUS_CONFLICT" });
+
+/** Same checks as a launch; a campaign that cannot send answers 400 with the reason. */
+async function requireSendable(tenantId: string, campaign: Campaign): Promise<void> {
+  await assertCampaignCanSend(tenantId, campaign).catch((err: unknown) => {
+    throw httpError(400, err instanceof Error ? err.message : "This campaign cannot be sent");
+  });
+}
+
+async function auditControl(
+  req: AuthedRequest,
+  action: "pause" | "resume" | "cancel" | "retry_failed",
+  details?: Record<string, number>
+): Promise<void> {
+  const { tenantId, userId, email } = req.auth!;
+  await AuditService.record({
+    tenantId,
+    userId,
+    userEmail: email,
+    action: `campaign.${action}`,
+    resourceType: "campaign",
+    resourceId: req.params.id,
+    details,
+    ipAddress: req.ip,
+  });
+}
+
+/** Stops sending after the message in progress. */
+campaignsRouter.post(
+  "/:id/pause",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const campaign = await requireCampaign(req);
+    if (!(await pauseCampaign(req.auth!.tenantId, campaign.id))) {
+      throw statusConflict("Only a campaign that is being sent can be paused");
+    }
+    await auditControl(req, "pause");
+    res.json({ status: "paused" });
+  })
+);
+
+/** Continues a paused campaign with the contacts still waiting. */
+campaignsRouter.post(
+  "/:id/resume",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const { tenantId } = req.auth!;
+    const campaign = await requireCampaign(req);
+    if (campaign.status !== "paused") throw statusConflict("Only a paused campaign can be resumed");
+    await requireSendable(tenantId, campaign);
+    if (!(await resumeCampaign(tenantId, campaign.id))) {
+      throw statusConflict("Only a paused campaign can be resumed");
+    }
+    wakeCampaignWorker({ tenantId, channelId: campaign.channel_id });
+    await auditControl(req, "resume");
+    res.json({ status: "sending" });
+  })
+);
+
+/** Ends a running or paused campaign for good. */
+campaignsRouter.post(
+  "/:id/cancel",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const campaign = await requireCampaign(req);
+    const cancelled = await cancelCampaign(req.auth!.tenantId, campaign.id);
+    if (!cancelled) throw statusConflict("Only a campaign that is being sent or paused can be cancelled");
+    await auditControl(req, "cancel", { notSent: cancelled.notSent });
+    res.json({ status: "cancelled", notSent: cancelled.notSent });
+  })
+);
+
+/** Sends again to the failed contacts of a finished campaign, except those who opted out or may have received it. */
+campaignsRouter.post(
+  "/:id/retry-failed",
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const { tenantId } = req.auth!;
+    const campaign = await requireCampaign(req);
+    await requireSendable(tenantId, campaign);
+    const result = await retryFailedRecipients(tenantId, campaign.id);
+    if (result.status === "not_finished") throw statusConflict("Only a finished campaign can be retried");
+    if (result.status === "nothing_to_retry") {
+      throw statusConflict("There are no contacts that can safely be tried again");
+    }
+    wakeCampaignWorker({ tenantId, channelId: campaign.channel_id });
+    await auditControl(req, "retry_failed", { retried: result.retried, skipped: result.skipped });
+    res.status(202).json({ status: "sending", retried: result.retried, skipped: result.skipped });
   })
 );

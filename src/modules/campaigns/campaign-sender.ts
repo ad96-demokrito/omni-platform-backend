@@ -1,24 +1,16 @@
+import { assertChannelActive, getChannelWithCredentials } from "../channels/channels.service";
+import { ChannelSendError } from "../channels/send-error";
+import { claimCampaign, startDripCampaign, Campaign } from "./campaigns.service";
 import {
-  assertChannelActive,
-  getChannelWithCredentials,
-  getChannelByIdUnscoped,
-} from "../channels/channels.service";
-import {
-  getCampaign,
-  getCampaignByIdUnscoped,
-  claimCampaign,
-  setCampaignStatus,
-  getRecipientsByStatus,
-  getDueDripRecipients,
-  markBroadcastSent,
-  markRecipientFailed,
+  ClaimedRecipient,
+  OUTCOME_UNKNOWN_CODE,
+  PARTIALLY_SENT_CODE,
   advanceDripRecipient,
   completeDripRecipient,
-  startDripCampaign,
-  finalizeFinishedDripCampaigns,
-  Campaign,
-  SendableRecipient,
-} from "./campaigns.service";
+  markRecipientFailed,
+  markRecipientSent,
+  retryRecipientLater,
+} from "./campaign-queue";
 import {
   BroadcastDefinition,
   DripDefinition,
@@ -28,31 +20,18 @@ import {
 } from "./campaigns.types";
 import { findOrCreateOpenConversation } from "../conversations/conversations.service";
 import { isContactOptedOut } from "../contacts/opt-in";
-import { OPTED_OUT_MESSAGE, sendOutboundMessage } from "../messages/messages.service";
+import { OPTED_OUT_CODE, OPTED_OUT_MESSAGE, sendOutboundMessage } from "../messages/messages.service";
 import { logger } from "../../utils/logger";
 import { runFlowForConversation, FlowRunSkipReason } from "../flows/flow-engine-runner";
 import { getFlow } from "../flows/flows.service";
 import { mapCarouselCardTexts } from "../channels/carousel-send";
 import { syncRecipientWithMessageStatus } from "./campaign-delivery-sync";
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const log = logger.child({ module: "campaign-sender" });
 
-const dripLog = logger.child({ module: "drip-scheduler" });
-
-/**
- * Marks a recipient as accepted by the provider and stores the provider message id. A delivery
- * receipt can beat this write (the webhook handler had no recipient to update yet), so afterwards
- * pull in whatever status the message has already received.
- */
-async function recordAcceptedSend(recipientId: string, tenantId: string, providerMessageId?: string): Promise<void> {
-  await markBroadcastSent(recipientId, providerMessageId);
-  if (!providerMessageId) return;
-  await syncRecipientWithMessageStatus(tenantId, providerMessageId).catch((err) => {
-    console.error(`[campaign-sender] Could not sync early delivery status for ${providerMessageId}:`, err);
-  });
-}
-
-const SEND_DELAY_MS = 250;
+/** Retries after the first attempt, waiting 1, 2, 4, 8 and 16 minutes. */
+const MAX_RETRIES = 5;
+const FIRST_RETRY_DELAY_MS = 60_000;
 
 const SKIP_REASON_LABELS: Record<FlowRunSkipReason, string> = {
   locked: "another flow pass was already running for this conversation",
@@ -64,307 +43,251 @@ const SKIP_REASON_LABELS: Record<FlowRunSkipReason, string> = {
   run_ended: "the contact's flow was stopped",
 };
 
-/**
- * Why this recipient must not be messaged, or null. Consent is read now, not when the list was loaded, because STOP
- * can arrive while a long campaign is running.
- */
-async function sendBlockReason(tenantId: string, recipient: SendableRecipient): Promise<string | null> {
-  if (!recipient.in_workspace) return "Not sent: contact does not belong to this workspace";
-  if (await isContactOptedOut(tenantId, recipient.contact_id)) return OPTED_OUT_MESSAGE;
-  return null;
-}
-
-const describeSkipReason = (reason: FlowRunSkipReason) => SKIP_REASON_LABELS[reason] ?? reason;
-
-/** Final campaign status once the send loop ends, based on per-recipient outcomes. */
-function resolveFinalCampaignStatus(sent: number, failed: number): "completed" | "partially_failed" | "failed" {
-  if (failed === 0) return "completed";
-  return sent === 0 ? "failed" : "partially_failed";
-}
+// ── Launching ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Sends a 'broadcast' or 'flow' campaign to every pending recipient, right now.
- * When a flow is configured, it instantiates the conversation and executes the
- * visual flow engine pass (templates, buttons, wait timers, retries) for each contact.
- * Returns null when the campaign is not a draft (already sending or finished), which makes a double click harmless.
+ * Checks that the campaign can send at all, once, before it starts, resumes or retries. Throws a message for the
+ * person who pressed the button.
  */
-export async function sendBroadcastNow(
-  tenantId: string,
-  campaignId: string
-): Promise<{ sent: number; failed: number } | null> {
-  const campaign = await getCampaign(tenantId, campaignId);
-  if (!campaign) throw new Error("Campaign not found");
-  if (campaign.type !== "broadcast" && campaign.type !== "flow") {
-    throw new Error("Only broadcast and flow campaigns can be triggered via sendBroadcastNow");
-  }
-
+export async function assertCampaignCanSend(tenantId: string, campaign: Campaign): Promise<void> {
   const channel = await getChannelWithCredentials(tenantId, campaign.channel_id);
   if (!channel) throw new Error("Channel not found");
   assertChannelActive(channel);
 
-  const definition = campaign.definition as BroadcastDefinition & FlowCampaignDefinition;
-  const flowId = campaign.type === "flow" ? definition.flowId : definition.flowId;
-
-  if (flowId) {
+  const { flowId } = campaign.definition as Partial<FlowCampaignDefinition>;
+  if (flowId && campaign.type !== "drip") {
     const flow = await getFlow(tenantId, flowId);
     if (!flow || flow.status !== "published") {
       throw new Error(`Flow ${flowId} is missing or not published. Please publish the flow before launching the campaign.`);
     }
   }
-
-  // Last, so a campaign that cannot start stays a draft and can be sent once the problem is fixed.
-  if (!(await claimCampaign(tenantId, campaignId))) return null;
-
-  const recipients = await getRecipientsByStatus(campaignId, "pending");
-  let sent = 0;
-  let failed = 0;
-  let aborted = true;
-
-  try {
-    for (const recipient of recipients) {
-      try {
-        const blocked = await sendBlockReason(tenantId, recipient);
-        if (blocked) {
-          await markRecipientFailed(recipient.id, blocked);
-          failed++;
-          continue;
-        }
-
-        const recipientVars = {
-          name: recipient.name || "",
-          phone: recipient.external_id || "",
-          email: recipient.attributes?.email || "",
-          ...(recipient.attributes || {}),
-          contact: {
-            name: recipient.name || "",
-            external_id: recipient.external_id || "",
-            phone: recipient.external_id || "",
-            email: recipient.attributes?.email || "",
-            tags: recipient.attributes?.tags || [],
-            attributes: recipient.attributes || {},
-            ...(recipient.attributes || {}),
-          },
-        };
-
-        if (flowId) {
-          // 1. Flow-driven campaign: instantiate or reopen conversation, then run flow engine
-          const conversation = await findOrCreateOpenConversation({
-            tenantId,
-            contactId: recipient.contact_id,
-            channelId: campaign.channel_id,
-          });
-
-          const outcome = await runFlowForConversation({
-            tenantId,
-            conversationId: conversation.id,
-            defaultFlowId: flowId,
-            campaign: { campaignId, recipientId: recipient.id },
-          });
-
-          if (outcome.status === "skipped") {
-            // The flow engine sent nothing (locked, handed off, unpublished, ...): not a success.
-            await markRecipientFailed(recipient.id, `Not sent: ${describeSkipReason(outcome.reason)}`);
-            failed++;
-          } else {
-            await recordAcceptedSend(recipient.id, tenantId, outcome.providerMessageId);
-            sent++;
-          }
-        } else if (definition.templateName) {
-          // 2. WhatsApp Template broadcast with optional media header. It goes through the
-          // conversation (like drip and flow sends) so the message is stored: it then shows in the
-          // team inbox and picks up delivered/read receipts.
-          const conversation = await findOrCreateOpenConversation({
-            tenantId,
-            contactId: recipient.contact_id,
-            channelId: campaign.channel_id,
-          });
-
-          // An uploaded header is signed fresh from its storage key on every send (sendOutboundMessage);
-          // the URL saved at upload time expires, so a campaign sent days later would carry a dead link.
-          // Without a stored file, a pasted URL / {{variable}} is filled in per recipient.
-          const headerValue =
-            !definition.mediaStorageKey && definition.headerValue
-              ? interpolate(definition.headerValue, recipientVars)
-              : definition.headerValue;
-
-          const interpolatedParams: Record<string, string> = {};
-          if (definition.templateParams) {
-            for (const [key, val] of Object.entries(definition.templateParams)) {
-              interpolatedParams[key] = interpolate(val, recipientVars);
-            }
-          }
-
-          const sentMessage = await sendOutboundMessage({
-            tenantId,
-            conversationId: conversation.id,
-            purpose: "automated",
-            type: "template",
-            templateName: definition.templateName,
-            templateLanguage: definition.templateLanguage || "en",
-            templateParams: interpolatedParams,
-            headerType: definition.headerType,
-            headerValue,
-            mediaStorageKey: definition.mediaStorageKey,
-            filename: definition.filename,
-            // Carousel cards: {{name}}-style tokens are filled per recipient.
-            carouselCards: definition.carouselCards
-              ? mapCarouselCardTexts(definition.carouselCards, (value) => interpolate(value, recipientVars))
-              : undefined,
-          });
-          await recordAcceptedSend(recipient.id, tenantId, sentMessage.provider_message_id);
-          sent++;
-        } else {
-          // 3. Standard text broadcast message (also stored in the inbox, see above)
-          const conversation = await findOrCreateOpenConversation({
-            tenantId,
-            contactId: recipient.contact_id,
-            channelId: campaign.channel_id,
-          });
-          const sentMessage = await sendOutboundMessage({
-            tenantId,
-            conversationId: conversation.id,
-            purpose: "automated",
-            text: interpolate(definition.text || "", recipientVars),
-          });
-          await recordAcceptedSend(recipient.id, tenantId, sentMessage.provider_message_id);
-          sent++;
-        }
-      } catch (err) {
-        console.error(`[campaign-sender] Failed sending to recipient ${recipient.id}:`, err);
-        await markRecipientFailed(recipient.id, err instanceof Error ? err.message : String(err));
-        failed++;
-      }
-
-      await sleep(SEND_DELAY_MS);
-    }
-    aborted = false;
-  } finally {
-    // Always leave the "sending" state, reflecting what actually happened. An aborted
-    // loop left recipients unprocessed, so it can never count as fully completed.
-    await setCampaignStatus(campaignId, resolveFinalCampaignStatus(sent, aborted ? failed + 1 : failed));
-  }
-  return { sent, failed };
 }
 
 /**
- * Called on a timer to process drip sequences.
+ * Launches a draft broadcast or flow campaign: the worker sends it in the background. Returns null when the campaign
+ * is not a draft (already sending or finished), which makes a double click harmless.
  */
-export async function processDueDripSteps(): Promise<{ processed: number; failed: number }> {
-  const due = await getDueDripRecipients();
-  let processed = 0;
-  let failed = 0;
-
-  for (const recipient of due) {
-    try {
-      const blocked = await sendBlockReason(recipient.campaign_tenant_id, recipient);
-      if (blocked) {
-        await markRecipientFailed(recipient.id, blocked);
-        failed++;
-        continue;
-      }
-
-      const campaign = await getCampaignByIdUnscoped(recipient.campaign_id);
-      if (!campaign) {
-        await markRecipientFailed(recipient.id, "Campaign no longer exists");
-        failed++;
-        continue;
-      }
-
-      const channel = await getChannelByIdUnscoped(campaign.channel_id);
-      if (!channel) {
-        await markRecipientFailed(recipient.id, "Channel no longer exists");
-        failed++;
-        continue;
-      }
-      if (channel.status !== "active") {
-        await markRecipientFailed(recipient.id, "Channel is disconnected");
-        failed++;
-        continue;
-      }
-
-      const definition = campaign.definition as DripDefinition;
-      const step = definition.steps[recipient.current_step];
-      if (!step) {
-        await completeDripRecipient(recipient.id);
-        continue;
-      }
-
-      const recipientVars = {
-        name: recipient.name || "",
-        phone: recipient.external_id || "",
-        email: recipient.attributes?.email || "",
-        ...(recipient.attributes || {}),
-        contact: {
-          name: recipient.name || "",
-          external_id: recipient.external_id || "",
-          phone: recipient.external_id || "",
-          email: recipient.attributes?.email || "",
-          tags: recipient.attributes?.tags || [],
-          attributes: recipient.attributes || {},
-          ...(recipient.attributes || {}),
-        },
-      };
-      const text = interpolate(step.text, recipientVars);
-      if (!text.trim()) {
-        // Meta rejects an empty text.body; fail with a reason an operator can act on instead.
-        throw new Error(`Drip step ${recipient.current_step + 1} has no message text`);
-      }
-
-      // Send through the conversation, not straight through the adapter, so the step is stored as an
-      // outbound message: it then appears in the team inbox and picks up delivered/read receipts.
-      const conversation = await findOrCreateOpenConversation({
-        tenantId: campaign.tenant_id,
-        contactId: recipient.contact_id,
-        channelId: campaign.channel_id,
-      });
-      await sendOutboundMessage({
-        tenantId: campaign.tenant_id,
-        conversationId: conversation.id,
-        purpose: "automated",
-        text,
-      });
-      dripLog.info("drip step sent and stored in the inbox", {
-        campaignId: campaign.id,
-        step: recipient.current_step + 1,
-        conversationId: conversation.id,
-      });
-
-      const nextStepIndex = recipient.current_step + 1;
-      const nextStep = definition.steps[nextStepIndex];
-      if (!nextStep) {
-        await completeDripRecipient(recipient.id);
-      } else {
-        const nextSendAt = new Date(Date.now() + nextStep.delayHours * 60 * 60 * 1000);
-        await advanceDripRecipient(recipient.id, nextStepIndex, nextSendAt);
-      }
-
-      processed++;
-    } catch (err) {
-      await markRecipientFailed(recipient.id, err instanceof Error ? err.message : String(err));
-      failed++;
-    }
-  }
-
-  await finalizeFinishedDripCampaigns();
-
-  return { processed, failed };
+export async function launchCampaign(tenantId: string, campaign: Campaign): Promise<{ queued: number } | null> {
+  // First, so a campaign that cannot start stays a draft and can be sent once the problem is fixed.
+  await assertCampaignCanSend(tenantId, campaign);
+  if (!(await claimCampaign(tenantId, campaign.id))) return null;
+  return { queued: campaign.total_recipients ?? 0 };
 }
 
 /**
- * Starts a draft drip campaign. Step 1 goes out after its own delay (immediately when 0); the
- * scheduler in index.ts sends the rest. Returns null when the campaign was already started.
- * Throws when the saved steps are invalid, so a broken campaign never starts.
+ * Starts a draft drip campaign. Step 1 goes out after its own delay (immediately when 0); the worker sends the rest.
+ * Returns null when the campaign was already started. Throws when the saved steps are invalid, so a broken campaign
+ * never starts.
  */
-export async function startDrip(
-  tenantId: string,
-  campaign: Campaign
-): Promise<{ scheduled: number } | null> {
+export async function startDrip(tenantId: string, campaign: Campaign): Promise<{ scheduled: number } | null> {
   const normalized = normalizeDripSteps((campaign.definition as Partial<DripDefinition>).steps);
   if ("error" in normalized) throw new Error(normalized.error);
-
-  const channel = await getChannelWithCredentials(tenantId, campaign.channel_id);
-  if (!channel) throw new Error("Channel not found");
-  assertChannelActive(channel);
-
+  await assertCampaignCanSend(tenantId, campaign);
   return startDripCampaign({ tenantId, campaignId: campaign.id, steps: normalized.steps });
+}
+
+// ── Sending one recipient (called by the worker) ────────────────────────────────────────────────────────────────
+
+export interface RecipientResult {
+  outcome: "sent" | "failed" | "retry" | "skipped";
+  /** The provider is holding back the whole number: stop the batch and let the channel rest. */
+  holdChannel: boolean;
+}
+
+interface SendTarget {
+  tenantId: string;
+  channelId: string;
+  recipient: ClaimedRecipient;
+}
+
+/**
+ * Why this recipient must not be messaged, or null. Consent is read now, not when the campaign was launched, because
+ * STOP can arrive while a long campaign is running.
+ */
+async function sendBlock(
+  tenantId: string,
+  recipient: ClaimedRecipient
+): Promise<{ reason: string; code?: string } | null> {
+  if (!recipient.in_workspace) return { reason: "Not sent: contact does not belong to this workspace" };
+  if (await isContactOptedOut(tenantId, recipient.contact_id)) {
+    return { reason: OPTED_OUT_MESSAGE, code: OPTED_OUT_CODE };
+  }
+  return null;
+}
+
+/** Values a campaign text can use: {{name}}, {{phone}}, {{contact.city}}, ... */
+function recipientVariables(recipient: ClaimedRecipient): Record<string, unknown> {
+  const attributes = recipient.attributes ?? {};
+  const name = recipient.name || "";
+  const phone = recipient.external_id || "";
+  const email = attributes.email || "";
+  return {
+    name,
+    phone,
+    email,
+    ...attributes,
+    contact: { name, external_id: phone, phone, email, tags: attributes.tags || [], attributes, ...attributes },
+  };
+}
+
+async function sendFlow(target: SendTarget, conversationId: string, flowId: string): Promise<string | undefined> {
+  const { tenantId, recipient } = target;
+  const outcome = await runFlowForConversation({
+    tenantId,
+    conversationId,
+    defaultFlowId: flowId,
+    campaign: { campaignId: recipient.campaign_id, recipientId: recipient.id },
+  });
+  if (outcome.status === "sent") return outcome.providerMessageId;
+  // The flow sent nothing. A busy conversation (the customer is writing right now) is worth another try.
+  throw new ChannelSendError(`Not sent: ${SKIP_REASON_LABELS[outcome.reason] ?? outcome.reason}`, {
+    outcome: outcome.reason === "locked" ? "retryable" : "refused",
+  });
+}
+
+async function sendTemplate(
+  target: SendTarget,
+  conversationId: string,
+  definition: BroadcastDefinition
+): Promise<string | undefined> {
+  const variables = recipientVariables(target.recipient);
+  const templateParams: Record<string, string> = {};
+  for (const [key, value] of Object.entries(definition.templateParams ?? {})) {
+    templateParams[key] = interpolate(value, variables);
+  }
+
+  const message = await sendOutboundMessage({
+    tenantId: target.tenantId,
+    conversationId,
+    purpose: "automated",
+    type: "template",
+    templateName: definition.templateName,
+    templateLanguage: definition.templateLanguage || "en",
+    templateParams,
+    headerType: definition.headerType,
+    // An uploaded header is signed fresh from its storage key on every send (sendOutboundMessage);
+    // the URL saved at upload time expires, so a campaign sent days later would carry a dead link.
+    // Without a stored file, a pasted URL / {{variable}} is filled in per recipient.
+    headerValue:
+      !definition.mediaStorageKey && definition.headerValue
+        ? interpolate(definition.headerValue, variables)
+        : definition.headerValue,
+    mediaStorageKey: definition.mediaStorageKey,
+    filename: definition.filename,
+    // Carousel cards: {{name}}-style tokens are filled per recipient.
+    carouselCards: definition.carouselCards
+      ? mapCarouselCardTexts(definition.carouselCards, (value) => interpolate(value, variables))
+      : undefined,
+  });
+  return message.provider_message_id;
+}
+
+/**
+ * Sends the recipient's current message. Everything goes through a conversation (never straight through the adapter),
+ * so the message is stored: it then shows in the team inbox and picks up delivered/read receipts.
+ */
+async function sendCurrentMessage(target: SendTarget): Promise<string | undefined> {
+  const { tenantId, channelId, recipient } = target;
+  let text: string | undefined;
+  if (recipient.campaign_type === "drip") {
+    const step = (recipient.definition as DripDefinition).steps[recipient.current_step];
+    text = interpolate(step.text, recipientVariables(recipient));
+    // Meta rejects an empty text.body; fail with a reason an operator can act on instead.
+    if (!text.trim()) throw new Error(`Drip step ${recipient.current_step + 1} has no message text`);
+  }
+
+  const conversation = await findOrCreateOpenConversation({ tenantId, contactId: recipient.contact_id, channelId });
+
+  if (text === undefined) {
+    const definition = recipient.definition as BroadcastDefinition;
+    if (definition.flowId) return sendFlow(target, conversation.id, definition.flowId);
+    if (definition.templateName) return sendTemplate(target, conversation.id, definition);
+    text = interpolate(definition.text || "", recipientVariables(recipient));
+  }
+
+  const message = await sendOutboundMessage({ tenantId, conversationId: conversation.id, purpose: "automated", text });
+  return message.provider_message_id;
+}
+
+/** Records a failed send: another try when that is safe, otherwise failed with a code that says why. */
+async function recordFailure(recipient: ClaimedRecipient, err: unknown): Promise<RecipientResult> {
+  const message = err instanceof Error ? err.message : String(err);
+  if (!(err instanceof ChannelSendError)) {
+    // Raised by our own checks before the provider was called (opted out, 24-hour window, plan limit, ...).
+    const code = (err as { code?: unknown } | null)?.code;
+    await markRecipientFailed(recipient.id, message, typeof code === "string" ? code : undefined);
+    return { outcome: "failed", holdChannel: false };
+  }
+
+  if (err.outcome === "retryable" && recipient.attempts <= MAX_RETRIES) {
+    const delayMs = FIRST_RETRY_DELAY_MS * 2 ** (recipient.attempts - 1);
+    await retryRecipientLater(recipient.id, new Date(Date.now() + delayMs), message, err.providerCode);
+    return { outcome: "retry", holdChannel: err.affectsChannel };
+  }
+
+  const code =
+    err.outcome === "unknown"
+      ? OUTCOME_UNKNOWN_CODE
+      : err.outcome === "partial"
+        ? PARTIALLY_SENT_CODE
+        : err.providerCode;
+  await markRecipientFailed(recipient.id, message, code);
+  return { outcome: "failed", holdChannel: err.affectsChannel };
+}
+
+/** Marks the message as sent, or for a drip, schedules the next step. */
+async function recordSuccess(target: SendTarget, providerMessageId?: string): Promise<void> {
+  const { tenantId, recipient } = target;
+  if (recipient.campaign_type === "drip") {
+    const nextStepIndex = recipient.current_step + 1;
+    const nextStep = (recipient.definition as DripDefinition).steps[nextStepIndex];
+    if (!nextStep) return completeDripRecipient(recipient.id);
+    const nextSendAt = new Date(Date.now() + nextStep.delayHours * 60 * 60 * 1000);
+    return advanceDripRecipient(recipient.id, nextStepIndex, nextSendAt);
+  }
+
+  await markRecipientSent(recipient.id, providerMessageId);
+  if (!providerMessageId) return;
+  // A delivery receipt can beat the write above (the webhook handler had no recipient to update yet), so pull in
+  // whatever status the message has already received.
+  await syncRecipientWithMessageStatus(tenantId, providerMessageId).catch((err) => {
+    log.error(`could not sync early delivery status of recipient ${recipient.id}`, err);
+  });
+}
+
+/**
+ * Sends one claimed recipient its current message and records what happened.
+ * An error while recording is thrown on purpose: the claim then stays 'processing' and ends as OUTCOME_UNKNOWN,
+ * because a message that may have gone out must not be sent again.
+ */
+export async function processRecipient(target: SendTarget): Promise<RecipientResult> {
+  const { tenantId, recipient } = target;
+
+  if (
+    recipient.campaign_type === "drip" &&
+    !(recipient.definition as DripDefinition).steps[recipient.current_step]
+  ) {
+    await completeDripRecipient(recipient.id);
+    return { outcome: "skipped", holdChannel: false };
+  }
+  const block = await sendBlock(tenantId, recipient);
+  if (block) {
+    await markRecipientFailed(recipient.id, block.reason, block.code);
+    return { outcome: "failed", holdChannel: false };
+  }
+
+  let providerMessageId: string | undefined;
+  try {
+    providerMessageId = await sendCurrentMessage(target);
+  } catch (err) {
+    log.warn("campaign message not sent", {
+      campaignId: recipient.campaign_id,
+      recipientId: recipient.id,
+      attempt: recipient.attempts,
+      outcome: err instanceof ChannelSendError ? err.outcome : "refused",
+    });
+    return recordFailure(recipient, err);
+  }
+  await recordSuccess(target, providerMessageId);
+  return { outcome: "sent", holdChannel: false };
 }

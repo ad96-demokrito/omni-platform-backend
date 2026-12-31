@@ -1,5 +1,5 @@
 /**
- * In-memory heartbeat of the drip scheduler (see the setInterval in index.ts), so the campaign
+ * In-memory heartbeat of the campaign sweep (see campaign-worker.ts and the setInterval in index.ts), so the campaign
  * page can show whether it is alive instead of leaving "pending" unexplained. It is per process
  * and resets on restart, which is fine for a single API instance; it holds timestamps, counts and
  * an error message only — never recipient data.
@@ -9,6 +9,7 @@ export interface DripSchedulerStatus {
   lastRunAt: string | null;
   lastSuccessAt: string | null;
   lastError: string | null;
+  /** Outcome of the last batch of messages, whichever workspace it belonged to. */
   lastProcessed: number;
   lastFailed: number;
 }
@@ -26,18 +27,21 @@ export function initDripSchedulerStatus(intervalMs: number): void {
   status.intervalMs = intervalMs;
 }
 
-export function recordDripRunSuccess(result: { processed: number; failed: number }): void {
+export function recordSweepSuccess(): void {
   const now = new Date().toISOString();
   status.lastRunAt = now;
   status.lastSuccessAt = now;
   status.lastError = null;
-  status.lastProcessed = result.processed;
-  status.lastFailed = result.failed;
 }
 
-export function recordDripRunError(err: unknown): void {
+export function recordSweepError(err: unknown): void {
   status.lastRunAt = new Date().toISOString();
   status.lastError = err instanceof Error ? err.message : String(err);
+}
+
+export function recordBatch(result: { processed: number; failed: number }): void {
+  status.lastProcessed = result.processed;
+  status.lastFailed = result.failed;
 }
 
 export function getDripSchedulerStatus(): DripSchedulerStatus {

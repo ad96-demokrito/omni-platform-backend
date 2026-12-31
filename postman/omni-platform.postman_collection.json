@@ -2058,7 +2058,7 @@
                 "send"
               ]
             },
-            "description": "Sends a draft once. A campaign that is not a draft (already sent, or being sent) answers 409. If the campaign cannot start (channel disconnected, flow not published) it stays a draft. WARNING: on a connected number this sends real messages."
+            "description": "Launches a draft once; the messages go out in the background. Broadcast and flow answer 202 { queued }, a drip answers 200 { started, scheduled }. A campaign that is not a draft (already sent, or being sent) answers 409. If the campaign cannot start (channel disconnected, flow not published) it stays a draft. WARNING: on a connected number this sends real messages."
           },
           "response": [],
           "event": [
@@ -2067,7 +2067,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status 200', () => pm.response.code === 200);"
+                  "pm.test('Status 202', () => pm.response.to.have.status(202));"
                 ]
               }
             }
@@ -2105,6 +2105,154 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Status 409', () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pause Campaign",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/pause",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "pause"
+              ]
+            },
+            "description": "Owner/admin. Stops after the message being sent. 409 unless the campaign is sending."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resume Campaign",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/resume",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "resume"
+              ]
+            },
+            "description": "Owner/admin. Continues with the contacts still waiting. 409 unless paused; 400 when the channel is disconnected or the flow is not published. WARNING: sends real messages on a connected number."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cancel Campaign",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "cancel"
+              ]
+            },
+            "description": "Owner/admin. Ends a sending or paused campaign for good and answers { notSent }. 409 otherwise."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retry Failed Recipients",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns/{{campaignId}}/retry-failed",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns",
+                "{{campaignId}}",
+                "retry-failed"
+              ]
+            },
+            "description": "Owner/admin. Sends again to the failed contacts of a finished campaign and answers 202 { retried, skipped }. Leaves out contacts who opted out or may already have the message. 409 when not finished or nobody can be retried. WARNING: sends real messages on a connected number."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 202', () => pm.response.to.have.status(202));"
                 ]
               }
             }

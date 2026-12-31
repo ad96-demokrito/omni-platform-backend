@@ -11,7 +11,7 @@ export interface Campaign {
   name: string;
   type: "broadcast" | "drip" | "flow";
   definition: BroadcastDefinition | DripDefinition | FlowCampaignDefinition;
-  status: "draft" | "sending" | "completed" | "partially_failed" | "failed";
+  status: "draft" | "sending" | "paused" | "cancelled" | "completed" | "partially_failed" | "failed";
   total_recipients?: number;
   /** Accepted by the provider, no delivery receipt yet */
   sent_count?: number;
@@ -20,6 +20,7 @@ export interface Campaign {
   read_count?: number;
   completed_count?: number;
   failed_count?: number;
+  /** Still to be sent, including the one being sent right now */
   pending_count?: number;
   channel_type?: string;
   channel_display_name?: string;
@@ -32,7 +33,7 @@ export interface CampaignRecipient {
   id: string;
   campaign_id: string;
   contact_id: string;
-  status: "pending" | "sent" | "delivered" | "read" | "failed" | "completed";
+  status: "pending" | "processing" | "sent" | "delivered" | "read" | "failed" | "completed";
   current_step: number;
   /** Drip only: number of steps in the campaign, so the UI can show "1 of 2" */
   steps_total?: number;
@@ -124,13 +125,13 @@ const RECIPIENT_COUNTS_SQL = `
       COUNT(CASE WHEN cr.status = 'read' THEN 1 END)::int as read_count,
       COUNT(CASE WHEN cr.status = 'completed' THEN 1 END)::int as completed_count,
       COUNT(CASE WHEN cr.status = 'failed' THEN 1 END)::int as failed_count,
-      COUNT(CASE WHEN cr.status = 'pending' THEN 1 END)::int as pending_count`;
+      COUNT(CASE WHEN cr.status IN ('pending', 'processing') THEN 1 END)::int as pending_count`;
 
 /**
  * Delivery receipts keep arriving after a send run ends, so the stored status (set when the
  * send loop finished) can go stale: a campaign stored as "completed" whose messages all turned
  * out undeliverable must read as failed. Derive the outcome from the live recipient counts for
- * finished broadcast/flow campaigns; draft/sending campaigns and drips keep their stored status.
+ * finished broadcast/flow campaigns; campaigns in any other status and drips keep their stored status.
  */
 function withLiveStatus<T extends Campaign>(campaign: T): T {
   const finished = ["completed", "partially_failed", "failed"].includes(campaign.status);
@@ -214,16 +215,6 @@ export async function deleteCampaign(tenantId: string, campaignId: string): Prom
   return res.length > 0;
 }
 
-/**
- * Used only by the cross-tenant drip poller (processDueDripSteps), which by
- * design has no single tenant context to scope by — it's finding due work
- * across every tenant at once. Every other caller must use getCampaign
- * above and pass a verified tenantId.
- */
-export async function getCampaignByIdUnscoped(campaignId: string): Promise<Campaign | null> {
-  return queryOne<Campaign>("SELECT * FROM campaigns WHERE id = $1", [campaignId]);
-}
-
 export async function listCampaigns(tenantId: string): Promise<Campaign[]> {
   const rows = await query<Campaign>(
     `SELECT c.*,
@@ -260,8 +251,9 @@ export async function getCampaignRecipients(
   const params: any[] = [campaignId, tenantId];
 
   if (status && status !== "all") {
-    params.push(status);
-    conditions.push(`cr.status = $${params.length}`);
+    // "pending" includes the recipient being sent right now, like the pending count.
+    params.push(status === "pending" ? ["pending", "processing"] : [status]);
+    conditions.push(`cr.status = ANY($${params.length}::text[])`);
   }
 
   if (search && search.trim()) {
@@ -315,7 +307,7 @@ export async function getCampaignRecipients(
     ) conv ON true
     WHERE ${conditions.join(" AND ")}
     ORDER BY
-      CASE WHEN cr.status = 'failed' THEN 1 WHEN cr.status = 'pending' THEN 2 ELSE 3 END,
+      CASE WHEN cr.status = 'failed' THEN 1 WHEN cr.status IN ('pending', 'processing') THEN 2 ELSE 3 END,
       cr.updated_at DESC
     LIMIT ${limitParam} OFFSET ${offsetParam}
   `;
@@ -359,7 +351,7 @@ export function buildDripProgress(
   for (const { current_step, status, count } of rows) {
     const reached = status === "completed" ? stepCount : Math.min(current_step, stepCount);
     for (let i = 0; i < reached; i++) progress[i].sent += count;
-    if (reached < stepCount && status === "pending") progress[reached].waiting += count;
+    if (reached < stepCount && (status === "pending" || status === "processing")) progress[reached].waiting += count;
     if (reached < stepCount && status === "failed") progress[reached].failed += count;
   }
 
@@ -469,45 +461,6 @@ export async function claimCampaign(tenantId: string, campaignId: string): Promi
   return rows.length > 0;
 }
 
-export async function setCampaignStatus(campaignId: string, status: Campaign["status"]): Promise<void> {
-  await query("UPDATE campaigns SET status = $1 WHERE id = $2", [status, campaignId]);
-}
-
-export type SendableRecipient = CampaignRecipient & {
-  external_id: string;
-  name: string | null;
-  attributes?: any;
-  /** False for a contact of another workspace, added before recipients were checked: never message it. */
-  in_workspace: boolean;
-};
-
-export async function getRecipientsByStatus(
-  campaignId: string,
-  status: CampaignRecipient["status"]
-): Promise<SendableRecipient[]> {
-  return query(
-    `SELECT cr.*, c.external_id, c.name, c.attributes, (c.tenant_id = camp.tenant_id) AS in_workspace
-     FROM campaign_recipients cr
-     JOIN contacts c ON c.id = cr.contact_id
-     JOIN campaigns camp ON camp.id = cr.campaign_id
-     WHERE cr.campaign_id = $1 AND cr.status = $2`,
-    [campaignId, status]
-  );
-}
-
-/** Every recipient row (across all campaigns) whose next scheduled send is due now. */
-export async function getDueDripRecipients(): Promise<(SendableRecipient & { campaign_tenant_id: string })[]> {
-  return query(
-    `SELECT cr.*, c.external_id, c.name, c.attributes, (c.tenant_id = camp.tenant_id) AS in_workspace,
-            camp.tenant_id AS campaign_tenant_id
-     FROM campaign_recipients cr
-     JOIN contacts c ON c.id = cr.contact_id
-     JOIN campaigns camp ON camp.id = cr.campaign_id
-     WHERE camp.type = 'drip' AND camp.status = 'sending'
-       AND cr.status = 'pending' AND cr.next_send_at <= now()`
-  );
-}
-
 /**
  * Starts a draft drip campaign: moves it to 'sending' and schedules every pending recipient's
  * first step (honouring step 1's delay). Saves the normalized steps too, so drips created before
@@ -538,47 +491,6 @@ export async function startDripCampaign(params: {
     );
     return { scheduled: scheduled.rowCount ?? 0 };
   });
-}
-
-/**
- * Closes drip campaigns whose recipients have all finished (no step still pending):
- * completed, partially_failed, or failed when every recipient failed.
- */
-export async function finalizeFinishedDripCampaigns(): Promise<number> {
-  const rows = await query<{ id: string }>(
-    `UPDATE campaigns c
-     SET status = CASE
-       WHEN t.failed = 0 THEN 'completed'
-       WHEN t.failed >= t.total THEN 'failed'
-       ELSE 'partially_failed'
-     END
-     FROM (
-       SELECT cr.campaign_id,
-              COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE cr.status = 'failed')::int AS failed,
-              COUNT(*) FILTER (WHERE cr.status = 'pending')::int AS pending
-       FROM campaign_recipients cr
-       JOIN campaigns camp ON camp.id = cr.campaign_id
-       WHERE camp.type = 'drip' AND camp.status = 'sending'
-       GROUP BY cr.campaign_id
-     ) t
-     WHERE c.id = t.campaign_id AND t.pending = 0
-     RETURNING c.id`
-  );
-  return rows.length;
-}
-
-/**
- * A broadcast recipient sends exactly once — mark it sent (accepted by the provider).
- * The provider message id lets later delivery receipts find this row.
- */
-export async function markBroadcastSent(recipientId: string, providerMessageId?: string): Promise<void> {
-  await query(
-    `UPDATE campaign_recipients
-     SET status = 'sent', provider_message_id = $2, last_error = NULL, error_code = NULL, updated_at = now()
-     WHERE id = $1`,
-    [recipientId, providerMessageId ?? null]
-  );
 }
 
 type ReceiptStatus = "sent" | "delivered" | "read" | "failed";
@@ -633,33 +545,4 @@ export async function applyDeliveryReceipt(params: {
 
   const rows = await query<{ id: string }>(sql, values);
   return rows.length > 0;
-}
-
-/** A drip recipient just received one step's message; schedule the next one. */
-export async function advanceDripRecipient(
-  recipientId: string,
-  nextStep: number,
-  nextSendAt: Date
-): Promise<void> {
-  await query(
-    `UPDATE campaign_recipients
-     SET current_step = $1, next_send_at = $2, updated_at = now()
-     WHERE id = $3`,
-    [nextStep, nextSendAt, recipientId]
-  );
-}
-
-/** A drip recipient has received its final step. */
-export async function completeDripRecipient(recipientId: string): Promise<void> {
-  await query(
-    "UPDATE campaign_recipients SET status = 'completed', updated_at = now() WHERE id = $1",
-    [recipientId]
-  );
-}
-
-export async function markRecipientFailed(recipientId: string, error: string): Promise<void> {
-  await query(
-    "UPDATE campaign_recipients SET status = 'failed', last_error = $1, updated_at = now() WHERE id = $2",
-    [error, recipientId]
-  );
 }

@@ -19,11 +19,11 @@ import { flowsRouter } from "./modules/flows/flows.routes";
 import { dealsRouter } from "./modules/deals/deals.routes";
 import { campaignsRouter } from "./modules/campaigns/campaigns.routes";
 import { linksRouter } from "./modules/links/links.routes";
-import { processDueDripSteps } from "./modules/campaigns/campaign-sender";
+import { sendCampaignBatch, sweepCampaigns } from "./modules/campaigns/campaign-worker";
 import {
   initDripSchedulerStatus,
-  recordDripRunSuccess,
-  recordDripRunError,
+  recordSweepError,
+  recordSweepSuccess,
 } from "./modules/campaigns/drip-scheduler-status";
 import { whatsappOnboardingRouter } from "./modules/whatsapp-onboarding/embedded-signup.routes";
 import { templatesRouter } from "./modules/whatsapp-onboarding/templates.routes";
@@ -58,7 +58,7 @@ import { realtimeGateway } from "./modules/realtime/websocket.service";
 import { getPendingMigrations, describeBuild } from "./db/migration-status";
 
 import { resumeDelayedFlow } from "./modules/flows/flow-engine-runner";
-import { initFlowDelayWorker, initHandoffTimeoutWorker } from "./modules/jobs/queue.service";
+import { initCampaignSendWorker, initFlowDelayWorker, initHandoffTimeoutWorker } from "./modules/jobs/queue.service";
 import { resumeBotAfterHandoffTimeout } from "./modules/conversations/conversations.service";
 import { OPTED_OUT_CODE, sendOutboundMessage } from "./modules/messages/messages.service";
 import { assertBillingConfig } from "./modules/billing/config";
@@ -240,35 +240,30 @@ ensureSearchIndices().catch((err) =>
 );
 
 /**
- * Drip-campaign polling. This is a stand-in for a real scheduler/job queue
- * (see architecture doc §7 and the comment on processDueDripSteps) — good
- * enough for development and low volume, not for production scale. The
- * interval is configurable via DRIP_POLL_INTERVAL_MS (defaults to 30s) —
- * a step can fire up to one interval late, fine for hour/day-granularity
- * drip delays but worth knowing.
+ * Campaigns (broadcast, flow and drip) are sent by a BullMQ worker, one small batch per channel at a time. The sweep
+ * queues every channel that has messages due, so drip steps, retries and work lost in a restart all go out; a drip
+ * step can be up to one interval late. DRIP_POLL_INTERVAL_MS sets the interval (default 30s).
  */
-const DRIP_POLL_INTERVAL_MS = Number(process.env.DRIP_POLL_INTERVAL_MS) || 30_000;
-const dripLog = logger.child({ module: "drip-scheduler" });
-let dripPassRunning = false;
-dripLog.info(`drip scheduler polling every ${DRIP_POLL_INTERVAL_MS}ms`);
-initDripSchedulerStatus(DRIP_POLL_INTERVAL_MS);
+initCampaignSendWorker(sendCampaignBatch);
+
+const CAMPAIGN_SWEEP_INTERVAL_MS = Number(process.env.DRIP_POLL_INTERVAL_MS) || 30_000;
+const campaignSweepLog = logger.child({ module: "campaign-sweep" });
+let campaignSweepRunning = false;
+campaignSweepLog.info(`campaign sweep every ${CAMPAIGN_SWEEP_INTERVAL_MS}ms`);
+initDripSchedulerStatus(CAMPAIGN_SWEEP_INTERVAL_MS);
 setInterval(async () => {
-  // A slow pass must not overlap the next one: both would pick up the same pending recipients.
-  if (dripPassRunning) return;
-  dripPassRunning = true;
+  if (campaignSweepRunning) return;
+  campaignSweepRunning = true;
   try {
-    const result = await processDueDripSteps();
-    recordDripRunSuccess(result);
-    if (result.processed || result.failed) {
-      dripLog.info(`processed=${result.processed} failed=${result.failed}`);
-    }
+    await sweepCampaigns();
+    recordSweepSuccess();
   } catch (err) {
-    recordDripRunError(err);
-    dripLog.error("error running due drip steps", err);
+    recordSweepError(err);
+    campaignSweepLog.error("campaign sweep failed", err);
   } finally {
-    dripPassRunning = false;
+    campaignSweepRunning = false;
   }
-}, DRIP_POLL_INTERVAL_MS);
+}, CAMPAIGN_SWEEP_INTERVAL_MS);
 
 /**
  * Invoice emails that failed (or never finished) are tried again every hour, a few times each (plan/018).

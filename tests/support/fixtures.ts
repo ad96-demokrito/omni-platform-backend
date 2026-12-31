@@ -4,6 +4,7 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { queryOne } from "../../src/db/pool";
 import { errorHandler } from "../../src/middleware/error-handler";
+import { sendCampaignBatch } from "../../src/modules/campaigns/campaign-worker";
 import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
 import { webhooksRouter } from "../../src/modules/webhooks/webhooks.routes";
@@ -90,6 +91,11 @@ export async function createPublishedFlow(workspace: Workspace, definition: Flow
 
 export async function setDefaultFlow(workspace: Workspace, flowId: string): Promise<void> {
   await queryOne("UPDATE channels SET default_flow_id = $1 WHERE id = $2", [flowId, workspace.channelId]);
+}
+
+/** Runs the campaign worker on the workspace's channel until it reports no more work due now. */
+export async function runCampaignWorker(workspace: Workspace): Promise<void> {
+  while (await sendCampaignBatch(workspace));
 }
 
 export interface TestApi {

@@ -15,10 +15,13 @@ vi.mock("../../src/modules/webhooks/outgoing-webhooks.service", () => ({
   dispatchWebhookEvent: vi.fn(async () => undefined),
 }));
 vi.mock("../../src/modules/jobs/queue.service", async () => {
-  const { delayedJobs } = await import("./fakes");
+  const { campaignJobs, delayedJobs } = await import("./fakes");
   return {
     scheduleDelayedFlowResume: vi.fn(async (data: unknown, delaySeconds: number) => {
       delayedJobs.push({ data: data as never, delaySeconds });
+    }),
+    enqueueCampaignSend: vi.fn(async (job: unknown) => {
+      campaignJobs.push(job as never);
     }),
     scheduleHandoffTimeout: vi.fn(async () => undefined),
   };

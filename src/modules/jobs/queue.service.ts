@@ -1,4 +1,5 @@
 import { Queue, Worker } from "bullmq";
+import { logger } from "../../utils/logger";
 
 export interface DelayedFlowJobData {
   tenantId: string;
@@ -130,4 +131,55 @@ export function initFlowDelayWorker(
   });
 
   return flowWorker;
+}
+
+/** Sends the due campaign messages of one channel. Postgres holds the work; losing this job only delays it. */
+export interface CampaignSendJobData {
+  tenantId: string;
+  channelId: string;
+}
+
+/** Channels that send at the same time. Each works through a small batch, then goes to the back of the queue. */
+const CAMPAIGN_SEND_CONCURRENCY = 10;
+
+const campaignSendQueue = new Queue<CampaignSendJobData>("campaign-send-queue", {
+  connection,
+  defaultJobOptions: {
+    // Not retried here: the 30-second campaign sweep queues every channel that still has work.
+    attempts: 1,
+    // Finished jobs are removed at once, because a kept one would block the next job with the same id.
+    removeOnComplete: true,
+    removeOnFail: true,
+  },
+});
+
+let campaignSendWorker: Worker<CampaignSendJobData, boolean> | null = null;
+
+/** Queues a batch for the channel. Does nothing while one is already waiting or running. */
+export async function enqueueCampaignSend(jobData: CampaignSendJobData): Promise<void> {
+  await campaignSendQueue.add("campaign-send", jobData, { jobId: `campaign-send-${jobData.channelId}` });
+}
+
+/** `handler` sends one batch and returns true when the channel has more work due now. */
+export function initCampaignSendWorker(handler: (data: CampaignSendJobData) => Promise<boolean>) {
+  if (campaignSendWorker) return campaignSendWorker;
+  const log = logger.child({ module: "campaign-send-worker" });
+
+  campaignSendWorker = new Worker<CampaignSendJobData, boolean>(
+    "campaign-send-queue",
+    async (job) => handler(job.data),
+    { connection, concurrency: CAMPAIGN_SEND_CONCURRENCY }
+  );
+
+  // Queued again from here, not from the handler: only now is the job id free.
+  campaignSendWorker.on("completed", (job, hasMore) => {
+    if (!hasMore) return;
+    enqueueCampaignSend(job.data).catch((err) => log.error("could not queue the next campaign batch", err));
+  });
+  campaignSendWorker.on("failed", (job, err) => {
+    log.error(`campaign batch failed for channel ${job?.data.channelId}`, err);
+  });
+  campaignSendWorker.on("error", (err) => log.error("campaign send worker error", err));
+
+  return campaignSendWorker;
 }

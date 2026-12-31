@@ -39,3 +39,30 @@ export async function withLock<T>(
     if (current === token) await redis.del(key);
   }
 }
+
+/**
+ * Lock for work of unknown length: short-lived, so a crash frees it soon, and extended by calling `renew` between
+ * steps. `renew` returns false once the lock belongs to someone else; the caller must then stop.
+ */
+export async function withRenewableLock<T>(
+  key: string,
+  ttlMs: number,
+  fn: (renew: () => Promise<boolean>) => Promise<T>
+): Promise<T | "locked"> {
+  await ensureRedisConnected();
+  const token = randomUUID();
+  const acquired = await redis.set(key, token, { NX: true, PX: ttlMs });
+  if (!acquired) return "locked";
+
+  const renew = async (): Promise<boolean> => {
+    if ((await redis.get(key)) === token) return Boolean(await redis.pExpire(key, ttlMs));
+    // Expired during a slow step: take it back unless another worker has it.
+    return (await redis.set(key, token, { NX: true, PX: ttlMs })) !== null;
+  };
+
+  try {
+    return await fn(renew);
+  } finally {
+    if ((await redis.get(key)) === token) await redis.del(key);
+  }
+}
