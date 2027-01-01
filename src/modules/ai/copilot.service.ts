@@ -26,8 +26,7 @@ export class CopilotService {
     const startTime = Date.now();
 
     // 1. Fetch recent messages
-    const messagesList = await listMessages(tenantId, conversationId);
-    const recentMessages = messagesList.slice(-6);
+    const recentMessages = await listMessages(tenantId, conversationId, { limit: 6 });
     const formattedHistory = recentMessages
       .map((m) => {
         const sender = m.direction === "inbound" ? "Customer" : "Agent";
@@ -155,8 +154,7 @@ Output MUST be a JSON object with this exact structure:
     const startTime = Date.now();
 
     // 1. Fetch conversation history
-    const messagesList = await listMessages(tenantId, conversationId);
-    const recentMessages = messagesList.slice(-20);
+    const recentMessages = await listMessages(tenantId, conversationId, { limit: 20 });
 
     const formattedHistory = recentMessages
       .map((m) => {

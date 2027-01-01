@@ -1,5 +1,7 @@
+import { randomUUID } from "crypto";
 import { createServer } from "http";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { getMongoDb } from "../src/db/mongo";
 import { query } from "../src/db/pool";
 import { WhatsAppAdapter } from "../src/modules/channels/adapters/whatsapp.adapter";
 import { messagePreview, messageText } from "../src/modules/messages/message-text";
@@ -109,6 +111,53 @@ describe("a sent template in the inbox", () => {
   it("is not shown to another workspace", async () => {
     await send();
     expect(await messages(other.auth)).toEqual([]);
+  });
+});
+
+describe("a long chat", () => {
+  const ids = Array.from({ length: 7 }, () => randomUUID());
+  let longChat: string;
+  beforeAll(async () => {
+    longChat = await createConversation(workspace, await createContact(workspace));
+    const db = await getMongoDb();
+    // Two messages a second, as WhatsApp's times have whole seconds
+    await db.collection("messages").insertMany(
+      ids.map((id, i) => ({
+        id,
+        tenantId: workspace.tenantId,
+        conversationId: longChat,
+        direction: "inbound",
+        type: "text",
+        content: { text: `message ${i}` },
+        sentAt: new Date(1_800_000_000_000 + Math.floor(i / 2) * 1000),
+      }))
+    );
+  });
+  const page = async (params: string, auth = workspace.auth) =>
+    api.request("GET", `/api/conversations/${longChat}/messages${params}`, { auth });
+  const idsOf = (body: { id: string }[]) => body.map((message) => message.id);
+
+  it("returns everything in order without parameters", async () => {
+    expect(idsOf((await page("")).body)).toEqual(ids);
+  });
+
+  it("pages back without losing or repeating a message of the same second", async () => {
+    expect(idsOf((await page("?limit=3")).body)).toEqual(ids.slice(4));
+    expect(idsOf((await page(`?limit=3&before=${ids[4]}`)).body)).toEqual(ids.slice(1, 4));
+    expect(idsOf((await page(`?limit=3&before=${ids[1]}`)).body)).toEqual(ids.slice(0, 1));
+    expect((await page(`?limit=3&before=${ids[0]}`)).body).toEqual([]);
+  });
+
+  it("refuses a wrong position and bounds the limit", async () => {
+    expect((await page("?before=x")).status).toBe(400);
+    expect((await page(`?before=${randomUUID()}`)).status).toBe(404);
+    expect((await page("?limit=0")).body).toHaveLength(1);
+    expect((await page("?limit=abc")).body).toHaveLength(7);
+  });
+
+  it("gives another workspace nothing", async () => {
+    expect((await page("?limit=3", other.auth)).body).toEqual([]);
+    expect((await page(`?before=${ids[4]}`, other.auth)).status).toBe(404);
   });
 });
 

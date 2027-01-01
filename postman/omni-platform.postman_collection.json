@@ -1066,7 +1066,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/messages",
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/messages?limit=50",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1075,6 +1075,19 @@
                 "conversations",
                 "{{conversationId}}",
                 "messages"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "description": "1 to 1000; without it at most the newest 1000"
+                },
+                {
+                  "key": "before",
+                  "value": "",
+                  "description": "Message id: returns the messages just before it",
+                  "disabled": true
+                }
               ]
             },
             "description": "Requires MongoDB reachable — messages are stored there, not Postgres."

@@ -21,6 +21,7 @@ import {
   resumeBotForConversation,
 } from "./conversations.service";
 import {
+  MAX_MESSAGES_PER_PAGE,
   listMessages,
   markConversationMessagesStatus,
   sendOutboundMessage,
@@ -30,6 +31,7 @@ import { deleteMedia, uploadMedia } from "../../db/object-storage";
 import { logger } from "../../utils/logger";
 import { classifyUpload } from "../../utils/media-types";
 import { rateLimitByIp } from "../../middleware/rate-limit";
+import { boundedInt } from "../whatsapp-health/health-values";
 import { setAgentTyping } from "./agent-typing";
 
 const upload = multer({
@@ -165,11 +167,14 @@ conversationsRouter.post(
   })
 );
 
+/** Newest messages, oldest first. `?limit=` (1 to 1000) and `?before=<message id>` page back through a long chat. */
 conversationsRouter.get(
   "/:id/messages",
   asyncHandler(async (req: AuthedRequest, res) => {
-    const messages = await listMessages(req.auth!.tenantId, req.params.id);
-    res.json(messages);
+    const { before } = req.query;
+    if (before !== undefined && !isUuid(before)) throw httpError(400, "before must be a message id");
+    const limit = boundedInt(req.query.limit, MAX_MESSAGES_PER_PAGE, 1, MAX_MESSAGES_PER_PAGE);
+    res.json(await listMessages(req.auth!.tenantId, req.params.id, { limit, before }));
   })
 );
 

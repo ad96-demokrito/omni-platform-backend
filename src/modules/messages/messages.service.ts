@@ -1,3 +1,4 @@
+import type { Filter } from "mongodb";
 import { v4 as uuidv4 } from "uuid";
 import { getMongoDb } from "../../db/mongo";
 import { query, queryOne } from "../../db/pool";
@@ -26,7 +27,7 @@ import {
 } from "../media/media.service";
 import { loadTemplateSnapshot, type TemplateSnapshot } from "../whatsapp-onboarding/template-snapshot";
 import { messagePreview, messageText } from "./message-text";
-import { isUuid } from "../../utils/http-error";
+import { httpError, isUuid } from "../../utils/http-error";
 import { indexMessage } from "../search/search.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import { dispatchWebhookEvent } from "../webhooks/outgoing-webhooks.service";
@@ -220,6 +221,10 @@ async function getMessagesCollection() {
   const collection = db.collection<MessageDoc>("messages");
   await ensureDedupIndexes();
   if (!messageIndexesReady) {
+    // Not waited for: reading a page works without it, and building it can take long on a large collection.
+    collection.createIndex({ conversationId: 1, sentAt: 1, _id: 1 }).catch((err) => {
+      logger.warn("Could not create the index for message pages", err);
+    });
     messageIndexesReady = Promise.all([
       collection.createIndex({ conversationId: 1, sentAt: 1 }),
       collection.createIndex({ tenantId: 1 }),
@@ -661,13 +666,31 @@ export async function markConversationMessagesStatus(params: {
   return ids.length;
 }
 
-export async function listMessages(tenantId: string, conversationId: string): Promise<Message[]> {
+/** Most messages returned at once, also when the caller names no limit. */
+export const MAX_MESSAGES_PER_PAGE = 1000;
+
+/**
+ * The newest messages of a conversation, oldest first. With `before` (a message id), the ones just before that message.
+ * WhatsApp times have whole seconds, so messages of the same second are told apart by the order they were saved in.
+ */
+export async function listMessages(
+  tenantId: string,
+  conversationId: string,
+  options: { limit?: number; before?: string } = {}
+): Promise<Message[]> {
   const collection = await getMessagesCollection();
+  const filter: Filter<MessageDoc> = { tenantId, conversationId };
+  if (options.before) {
+    const from = await collection.findOne({ tenantId, conversationId, id: options.before });
+    if (!from) throw httpError(404, "Message not found");
+    filter.$or = [{ sentAt: { $lt: from.sentAt } }, { sentAt: from.sentAt, _id: { $lt: from._id } }];
+  }
   const docs = await collection
-    .find({ tenantId, conversationId })
-    .sort({ sentAt: 1 })
+    .find(filter)
+    .sort({ sentAt: -1, _id: -1 })
+    .limit(Math.min(options.limit ?? MAX_MESSAGES_PER_PAGE, MAX_MESSAGES_PER_PAGE))
     .toArray();
-  return docs.map(toMessage);
+  return docs.reverse().map(toMessage);
 }
 
 export async function findMessageByProviderId(
