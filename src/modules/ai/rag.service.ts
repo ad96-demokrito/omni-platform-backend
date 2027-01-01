@@ -8,6 +8,21 @@ import { assertAiAllowed } from "../billing/plan-limits.service";
 
 const log = logger.child({ module: "rag-service" });
 
+const NOT_FOUND_ANSWER =
+  "I could not find specific information regarding your request in our knowledge base. Would you like me to connect you with a team specialist?";
+
+/** The model starts its reply with this when the documents do not answer the question; customers never see it. */
+const NO_ANSWER_MARK = "NO_ANSWER";
+
+const NO_ANSWER_RULE = `If the customer asks for information that the context above does not contain, do not guess and do not use other knowledge. Reply with ${NO_ANSWER_MARK}: followed by one polite sentence in the customer's language that says you do not have this information and offers to connect them with a colleague. This rule goes before any other instruction. Never use ${NO_ANSWER_MARK} for a greeting, a thank-you or a question the context does answer.`;
+
+/** Splits off the mark. Wherever it stands, the reply counts as "not answered". */
+function readAnswer(text: string): { answer: string; isAnswered: boolean } {
+  if (!text.includes(NO_ANSWER_MARK)) return { answer: text, isAnswered: true };
+  const message = text.split(NO_ANSWER_MARK).pop()!.replace(/^[\s:*"'.-]+/, "").trim();
+  return { answer: message || NOT_FOUND_ANSWER, isAnswered: false };
+}
+
 export class RAGService {
   /**
    * Executes a Retrieval-Augmented Generation (RAG) query against a specific Knowledge Base.
@@ -94,8 +109,6 @@ export class RAGService {
 
     // If no relevant chunks found in knowledge base
     if (topChunks.length === 0) {
-      const fallbackMsg = "I could not find specific information regarding your request in our knowledge base. Would you like me to connect you with a team specialist?";
-
       // Log telemetry
       await query(
         `INSERT INTO ai_logs (tenant_id, conversation_id, knowledge_base_id, feature, prompt, response, latency_ms, tokens_used, model)
@@ -106,7 +119,7 @@ export class RAGService {
           params.knowledgeBaseId,
           "rag_query",
           params.query,
-          fallbackMsg,
+          NOT_FOUND_ANSWER,
           Date.now() - startTime,
           10,
           kb.model,
@@ -114,8 +127,9 @@ export class RAGService {
       ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
 
       return {
-        answer: fallbackMsg,
-        confidence: 0.1,
+        answer: NOT_FOUND_ANSWER,
+        confidence: 0,
+        isAnswered: false,
         sources: [],
         model: kb.model,
         provider: kb.provider,
@@ -134,7 +148,7 @@ export class RAGService {
       kb.system_prompt ||
       "You are a helpful customer service AI assistant. Ground your answer solely on the provided context information. If the answer cannot be determined from the context, state that you do not have enough information and offer human assistance.";
 
-    const fullSystemInstruction = `${systemPrompt}\n\n=== GROUNDING CONTEXT ===\n${contextText}\n========================\nAnswer the user's question directly, clearly, and politely based strictly on the context above. Include references to relevant sections if appropriate.`;
+    const fullSystemInstruction = `${systemPrompt}\n\n=== GROUNDING CONTEXT ===\n${contextText}\n========================\nAnswer the user's question directly, clearly, and politely based strictly on the context above. Include references to relevant sections if appropriate.\n\n${NO_ANSWER_RULE}`;
 
     const messages: ChatMessage[] = [
       { role: "system", content: fullSystemInstruction },
@@ -152,11 +166,11 @@ export class RAGService {
     const completion = await AIProvider.complete(messages, {
       provider: kb.provider,
       model: kb.model,
-      temperature: Number(kb.temperature) || 0.2,
       systemPrompt: fullSystemInstruction,
     });
 
-    const sources = topChunks.map((c) => ({
+    const { answer, isAnswered } = readAnswer(completion.text);
+    const sources = (isAnswered ? topChunks : []).map((c) => ({
       documentId: c.documentId,
       documentTitle: c.documentTitle,
       chunkId: c.id,
@@ -176,7 +190,7 @@ export class RAGService {
         params.knowledgeBaseId,
         "rag_query",
         params.query,
-        completion.text,
+        answer,
         JSON.stringify(sources),
         completion.latencyMs,
         completion.tokensUsed,
@@ -185,8 +199,9 @@ export class RAGService {
     ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
 
     return {
-      answer: completion.text,
-      confidence: Math.round(avgConfidence * 100) / 100,
+      answer,
+      isAnswered,
+      confidence: isAnswered ? Math.round(avgConfidence * 100) / 100 : 0,
       sources,
       model: completion.model,
       provider: completion.provider,

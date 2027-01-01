@@ -63,6 +63,8 @@ export interface RAGQueryParams {
 
 export interface RAGQueryResult {
   answer: string;
+  /** False when the documents do not answer the question; `answer` then says so and `confidence` is 0. */
+  isAnswered: boolean;
   confidence: number;
   sources: Array<{
     documentId: string;

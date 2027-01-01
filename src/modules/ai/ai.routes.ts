@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { requireFeature } from "../billing/plan-limits.service";
 import { asyncHandler } from "../../middleware/async-handler";
 import { CopilotService } from "./copilot.service";
@@ -10,9 +10,13 @@ export const aiRouter = Router();
 aiRouter.use(requireAuth);
 aiRouter.use(requireFeature("ai_copilot"));
 
+/** Viewers are read-only, and each of these calls is paid for. */
+const canUseAi = requireRole("owner", "admin", "agent");
+
 // POST /api/ai/copilot/suggest - Get smart reply suggestions for conversation
 aiRouter.post(
   "/copilot/suggest",
+  canUseAi,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { conversationId, customContext } = req.body;
@@ -34,6 +38,7 @@ aiRouter.post(
 // POST /api/ai/copilot/summarize - Summarize conversation thread
 aiRouter.post(
   "/copilot/summarize",
+  canUseAi,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { conversationId } = req.body;
@@ -54,6 +59,7 @@ aiRouter.post(
 // POST /api/ai/copilot/rephrase - Rephrase / tone shift / translate draft message
 aiRouter.post(
   "/copilot/rephrase",
+  canUseAi,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { text, tone, targetLanguage } = req.body;
@@ -76,6 +82,7 @@ aiRouter.post(
 // POST /api/ai/classify - Intent & sentiment classification
 aiRouter.post(
   "/classify",
+  canUseAi,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { text } = req.body;
@@ -92,6 +99,7 @@ aiRouter.post(
 // POST /api/ai/rag/query - Direct RAG query against Knowledge Base
 aiRouter.post(
   "/rag/query",
+  canUseAi,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const {

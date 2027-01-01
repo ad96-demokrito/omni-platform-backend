@@ -101,7 +101,6 @@ Output MUST be a JSON object with this exact structure:
     ];
 
     const completion = await AIProvider.complete(messages, {
-      temperature: 0.3,
       jsonMode: true,
       systemPrompt,
     });
@@ -172,7 +171,6 @@ Output MUST be a JSON object with this exact structure:
     ];
 
     const completion = await AIProvider.complete(messages, {
-      temperature: 0.2,
       jsonMode: true,
       systemPrompt,
     });
@@ -249,7 +247,6 @@ Output MUST be a JSON object with this exact structure:
     ];
 
     const completion = await AIProvider.complete(messages, {
-      temperature: 0.3,
       systemPrompt,
     });
 
@@ -317,7 +314,6 @@ Output MUST be a JSON object with this exact structure:
     ];
 
     const completion = await AIProvider.complete(messages, {
-      temperature: 0.1,
       jsonMode: true,
       systemPrompt,
     });

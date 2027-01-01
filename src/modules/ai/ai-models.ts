@@ -1,8 +1,8 @@
 import { AIProviderType } from "./ai.types";
 
-/** The model used for every Claude call; chosen for its price. */
+/** The default model of each provider; chosen for their price. */
 export const CLAUDE_MODEL = "claude-haiku-5-5";
-export const OPENAI_MODEL = "gpt-4o-mini";
+export const OPENAI_MODEL = "gpt-6-luna";
 
 const PROVIDERS: readonly string[] = ["auto", "anthropic", "openai", "offline"];
 /** Names older versions of the web app saved. */
@@ -17,7 +17,10 @@ export function parseProvider(value: unknown): AIProviderType | null {
 
 /** The model to call: the saved one when this provider still has it, otherwise our default. */
 export function modelFor(provider: "anthropic" | "openai", saved?: string | null): string {
-  if (provider === "openai") return saved?.startsWith("gpt-") ? saved : OPENAI_MODEL;
+  if (provider === "openai") {
+    // OpenAI shuts down the GPT-4 models on 2027-01-14.
+    return saved?.startsWith("gpt-") && !saved.startsWith("gpt-4") ? saved : OPENAI_MODEL;
+  }
   // All Claude 3 models are retired.
   return saved?.startsWith("claude-") && !saved.startsWith("claude-3") ? saved : CLAUDE_MODEL;
 }

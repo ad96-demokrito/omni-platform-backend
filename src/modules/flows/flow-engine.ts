@@ -387,7 +387,8 @@ async function runFlowSteps(
             }
 
             const threshold = (node as AIAgentNode).fallbackThreshold ?? 0.2;
-            if (ragResult.confidence < threshold && (node as AIAgentNode).onFallback) {
+            const isUnsure = !ragResult.isAnswered || ragResult.confidence < threshold;
+            if (isUnsure && (node as AIAgentNode).onFallback) {
               nodeId = (node as AIAgentNode).onFallback!;
             } else {
               nodeId = resolvePortNext(node, "continue");

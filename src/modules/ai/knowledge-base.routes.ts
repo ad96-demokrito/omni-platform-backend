@@ -228,6 +228,7 @@ knowledgeBaseRouter.delete(
 // POST /api/knowledge-bases/:id/search - Test similarity chunk search
 knowledgeBaseRouter.post(
   "/:id/search",
+  canWorkKnowledgeBases, // searching can call a paid provider
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { query: queryText, limit } = req.body;

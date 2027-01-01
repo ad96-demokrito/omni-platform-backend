@@ -6371,7 +6371,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "provider: anthropic (Claude Haiku 5.5), openai (GPT-4o mini) or auto. Another value gives 400; a viewer gets 403.",
+            "description": "provider: anthropic (Claude Haiku 5.5), openai (GPT-6 Luna) or auto. Another value gives 400; a viewer gets 403.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Help\",\n  \"provider\": \"anthropic\"\n}"
@@ -6402,7 +6402,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "A paid call. 503 with code AI_NOT_CONFIGURED (no key) or AI_UNAVAILABLE (the provider failed); never an invented answer.",
+            "description": "A paid call. 503 with code AI_NOT_CONFIGURED (no key) or AI_UNAVAILABLE (the provider failed); never an invented answer. isAnswered is false when the documents do not answer the question. A viewer gets 403.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"knowledgeBaseId\": \"KNOWLEDGE_BASE_ID\",\n  \"query\": \"How long is delivery?\"\n}"

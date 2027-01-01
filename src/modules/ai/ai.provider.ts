@@ -8,7 +8,7 @@ const log = logger.child({ module: "ai-provider" });
 const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 500;
-/** For Claude this also covers its thinking, so it leaves room beyond a normal answer. Only used tokens are billed. */
+/** This also covers the thinking of the model, so it leaves room beyond a normal answer. Only used tokens are billed. */
 const DEFAULT_MAX_TOKENS = 4096;
 
 export interface ChatMessage {
@@ -19,8 +19,6 @@ export interface ChatMessage {
 export interface CompletionOptions {
   provider?: AIProviderType;
   model?: string;
-  /** OpenAI only: current Claude models refuse a request with a temperature. */
-  temperature?: number;
   maxTokens?: number;
   systemPrompt?: string;
   jsonMode?: boolean;
@@ -75,7 +73,7 @@ async function postJson<T>(url: string, headers: Record<string, string>, payload
 }
 
 /**
- * Sends a conversation to Claude or OpenAI. It returns a real answer or throws: callers must never pass on an invented
+ * Sends a conversation to Claude or OpenAI, without a temperature: current models refuse it when they think. It returns a real answer or throws: callers must never pass on an invented
  * one, because it can go straight to a customer.
  */
 export class AIProvider {
@@ -161,8 +159,8 @@ export class AIProvider {
       {
         model,
         messages: needsSystem ? [{ role: "system", content: options.systemPrompt }, ...messages] : messages,
-        temperature: options.temperature ?? 0.2,
-        max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
+        reasoning_effort: "low",
+        max_completion_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
         ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
       }
     );

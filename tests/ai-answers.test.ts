@@ -90,6 +90,21 @@ describe("knowledge base answers", () => {
     expect(shown.body).toMatchObject({ provider: provider === "claude" ? "anthropic" : provider, model: "claude-haiku-5-5" });
   });
 
+  it.each([
+    ["NO_ANSWER: Das weiß ich leider nicht.", "Das weiß ich leider nicht."],
+    ["**NO_ANSWER**", expect.stringContaining("I could not find")],
+    ["I am not sure. NO_ANSWER: Ask a colleague?", "Ask a colleague?"],
+  ])("says so when the documents do not answer: %s", async (reply, shown) => {
+    const workspace = await createWorkspace();
+    answers = [claude(reply)];
+    const answer = await ask(workspace, await createKnowledgeBase(workspace));
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({ answer: shown, isAnswered: false, confidence: 0, sources: [] });
+    expect(calls[0].body.system).toContain("NO_ANSWER");
+    const [logged] = await query<{ response: string }>("SELECT response FROM ai_logs WHERE tenant_id = $1", [workspace.tenantId]);
+    expect(logged.response).not.toContain("NO_ANSWER");
+  });
+
   it("tries once more after a temporary error", async () => {
     const workspace = await createWorkspace();
     const id = await createKnowledgeBase(workspace);
@@ -135,7 +150,7 @@ describe("knowledge base answers", () => {
     const id = await createKnowledgeBase(workspace);
     expect((await api.request("PATCH", `/api/knowledge-bases/${id}`, { auth: workspace.auth, body: { provider: "x" } })).status).toBe(400);
     expect((await api.request("PATCH", `/api/knowledge-bases/${id}`, { auth: workspace.auth, body: { provider: "openai" } })).body)
-      .toMatchObject({ provider: "openai", model: "gpt-4o-mini" });
+      .toMatchObject({ provider: "openai", model: "gpt-6-luna" });
     expect((await ask(other, id)).body).not.toHaveProperty("answer");
     expect(calls).toHaveLength(0);
   });
@@ -161,20 +176,29 @@ describe("OpenAI", () => {
     ];
   });
 
-  it("answers with GPT-4o mini and searches with OpenAI embeddings", async () => {
+  it("answers with GPT-6 Luna and searches with OpenAI embeddings", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     const workspace = await createWorkspace();
     const answer = await ask(workspace, await createKnowledgeBase(workspace, { provider: "openai" }));
 
     expect(answer.status).toBe(200);
-    expect(answer.body).toMatchObject({ answer: "From OpenAI.", model: "gpt-4o-mini", provider: "openai", tokensUsed: 20 });
+    expect(answer.body).toMatchObject({ answer: "From OpenAI.", model: "gpt-6-luna", provider: "openai", tokensUsed: 20 });
     expect(answer.body.sources[0]).toMatchObject({ documentTitle: "Delivery", similarityScore: 1 });
     const [call] = answerCalls();
     expect(call.url).toBe("https://api.openai.com/v1/chat/completions");
     expect(call.headers.Authorization).toBe("Bearer openai-test-key");
-    expect(call.body.model).toBe("gpt-4o-mini");
+    expect(call.body.model).toBe("gpt-6-luna");
+    expect(call.body).toMatchObject({ reasoning_effort: "low", max_completion_tokens: 4096 });
+    for (const refused of ["temperature", "max_tokens"]) expect(call.body).not.toHaveProperty(refused);
     expect(call.body.messages[0]).toMatchObject({ role: "system", content: expect.stringContaining("Delivery takes three days") });
     expect(call.body.messages.at(-1)).toEqual({ role: "user", content: "How long is delivery?" });
+  });
+
+  it("moves knowledge bases on GPT-4o mini to GPT-6 Luna", async () => {
+    const workspace = await createWorkspace();
+    const id = await createKnowledgeBase(workspace, { provider: "openai" });
+    await query("UPDATE knowledge_bases SET model = 'gpt-4o-mini' WHERE id = $1", [id]);
+    expect((await ask(workspace, id)).body.model).toBe("gpt-6-luna");
   });
 
   it("is the backup for Automatic when Claude fails, also in the Inbox", async () => {
@@ -183,7 +207,7 @@ describe("OpenAI", () => {
     expect((await ask(workspace, id)).body).toMatchObject({ answer: "From Claude.", provider: "anthropic" });
 
     claudeAnswer = refuse(400, "invalid_request_error");
-    expect((await ask(workspace, id)).body).toMatchObject({ answer: "From OpenAI.", provider: "openai", model: "gpt-4o-mini" });
+    expect((await ask(workspace, id)).body).toMatchObject({ answer: "From OpenAI.", provider: "openai", model: "gpt-6-luna" });
 
     openaiAnswer = openai(JSON.stringify({ intent: "complaint" }));
     const classified = await api.request("POST", "/api/ai/classify", { auth: workspace.auth, body: { text: "Bad!" } });
@@ -217,7 +241,7 @@ describe("OpenAI", () => {
 });
 
 describe("AI in a flow", () => {
-  async function runFlow(): Promise<string[]> {
+  async function runFlow(expectedMessages = 1): Promise<string[]> {
     const workspace = await createWorkspace();
     const contact = await createContact(workspace);
     const flowId = await createPublishedFlow(workspace, {
@@ -230,12 +254,17 @@ describe("AI in a flow", () => {
     } as never);
     await setDefaultFlow(workspace, flowId);
     await api.inbound(workspace, contact, { type: "text", text: { body: "How long is delivery?" } });
-    await vi.waitFor(() => expect(sentTo(contact.phone)).toHaveLength(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(sentTo(contact.phone)).toHaveLength(expectedMessages), { timeout: 5000 });
     return sentTo(contact.phone).map((m) => (m as { text?: string }).text ?? "");
   }
 
   it("sends the customer Claude's answer", async () => {
     expect(await runFlow()).toEqual(["We deliver in 3 days."]);
+  });
+
+  it("tells the customer and takes the fallback route when the documents do not answer", async () => {
+    answers = [claude("NO_ANSWER: I do not have that information.")];
+    expect(await runFlow(2)).toEqual(["I do not have that information.", "A colleague will help you."]);
   });
 
   it("takes the fallback route when Claude fails, and sends nothing invented", async () => {
@@ -291,9 +320,15 @@ describe("Inbox helpers", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("keeps a viewer out of knowledge base changes", async () => {
+  it("refuses viewers every paid call and every change", async () => {
     const workspace = await createWorkspace();
     const viewer = tokenFor(workspace.tenantId, await createUser(workspace.tenantId, "viewer"), "viewer");
-    expect((await api.request("POST", "/api/knowledge-bases", { auth: viewer, body: { name: "x" } })).status).toBe(403);
+    const paths = ["ai/copilot/suggest", "ai/copilot/summarize", "ai/copilot/rephrase", "ai/classify", "ai/rag/query"];
+    for (const path of [...paths, "knowledge-bases", `knowledge-bases/${workspace.tenantId}/search`]) {
+      const body = { name: "x", text: "x", query: "x" };
+      expect((await api.request("POST", `/api/${path}`, { auth: viewer, body })).status, path).toBe(403);
+    }
+    expect((await api.request("GET", "/api/knowledge-bases", { auth: viewer })).status).toBe(200);
+    expect(calls).toHaveLength(0);
   });
 });
