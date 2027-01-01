@@ -39,6 +39,8 @@ const upload = multer({
 export const contactsRouter = Router();
 contactsRouter.use(requireAuth);
 
+const canWorkContacts = requireRole("owner", "admin", "agent"); // viewers are read-only
+
 /**
  * GET /api/contacts/export?channelId=&tag=&search=
  * All contacts (or the filtered list) as a CSV with the columns the importer reads, so it can be imported back
@@ -172,6 +174,7 @@ contactsRouter.get(
 /** Create a single contact */
 contactsRouter.post(
   "/",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     let { channelId, externalId, name, email, tags, attributes, countryCode, defaultCountryCode, optIn } =
       req.body || {};
@@ -208,6 +211,7 @@ contactsRouter.post(
 /** Update an existing contact */
 contactsRouter.patch(
   "/:id",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const { name, email, tags, attributes } = req.body || {};
     const updated = await updateContact(req.auth!.tenantId, req.params.id, {
@@ -228,6 +232,7 @@ contactsRouter.patch(
 /** Records or withdraws a contact's messaging consent (the agent confirmed it with the customer). */
 contactsRouter.post(
   "/:id/opt-in",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const status = req.body?.status;
     if (status !== "opted_in" && status !== "opted_out") {
@@ -243,6 +248,7 @@ contactsRouter.post(
 /** Bulk delete contacts by explicit IDs or filter */
 contactsRouter.post(
   "/bulk-delete",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const { contactIds, filter } = req.body || {};
     const result = await deleteContactsBulk(req.auth!.tenantId, {
@@ -256,6 +262,7 @@ contactsRouter.post(
 /** Delete contacts in bulk via DELETE method */
 contactsRouter.delete(
   "/bulk",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const { contactIds, filter } = req.body || {};
     const result = await deleteContactsBulk(req.auth!.tenantId, {
@@ -269,6 +276,7 @@ contactsRouter.delete(
 /** Delete a contact */
 contactsRouter.delete(
   "/:id",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const deleted = await deleteContact(req.auth!.tenantId, req.params.id);
     if (!deleted) {
@@ -283,6 +291,7 @@ contactsRouter.delete(
  */
 contactsRouter.post(
   "/preview",
+  canWorkContacts,
   upload.single("file"),
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     if (!req.file || !req.file.buffer) {
@@ -303,6 +312,7 @@ contactsRouter.post(
  */
 contactsRouter.post(
   "/import",
+  canWorkContacts,
   upload.single("file"),
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     if (!req.file || !req.file.buffer) {
@@ -366,6 +376,7 @@ contactsRouter.post(
 /** Bulk JSON import */
 contactsRouter.post(
   "/bulk",
+  canWorkContacts,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     let { channelId, contacts, tags: defaultTagsParam, countryCode, defaultCountryCode } = req.body || {};
 

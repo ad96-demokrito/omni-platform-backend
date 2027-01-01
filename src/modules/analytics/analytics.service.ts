@@ -24,6 +24,8 @@ export interface SlaPerformanceMetrics {
   avgResolutionSeconds: number;
   slaBreachCount: number;
   slaComplianceRate: number; // percentage, e.g. 94.5
+  /** Chats that got a first response. 0 means the averages and the rate say nothing yet. */
+  respondedCount: number;
   totalResolvedCount: number;
   agentScorecard: {
     userId: string;
@@ -227,15 +229,16 @@ export async function getSlaPerformanceMetrics(
     avgResolutionSeconds: summary?.avg_art ? Math.round(parseFloat(summary.avg_art)) : 0,
     slaBreachCount,
     slaComplianceRate,
+    respondedCount: totalResponded,
     totalResolvedCount: parseInt(summary?.total_resolved || "0", 10),
     agentScorecard,
   };
 }
 
 /**
- * Builds 7-day x 24-hour message volume matrix for heatmaps
+ * Counts the messages customers sent, per weekday and hour in the given time zone (an IANA name).
  */
-export async function getTrafficHeatmap(tenantId: string): Promise<TrafficHeatmapCell[]> {
+export async function getTrafficHeatmap(tenantId: string, timezone = "UTC"): Promise<TrafficHeatmapCell[]> {
   const matrix: Map<string, number> = new Map();
 
   // Initialize 7x24 grid with 0s
@@ -251,11 +254,11 @@ export async function getTrafficHeatmap(tenantId: string): Promise<TrafficHeatma
 
     const aggregation = await messagesCol
       .aggregate([
-        { $match: { tenantId } },
+        { $match: { tenantId, direction: "inbound" } },
         {
           $project: {
-            dayOfWeek: { $dayOfWeek: "$sentAt" }, // Mongo 1 (Sun) to 7 (Sat)
-            hourOfDay: { $hour: "$sentAt" },       // 0 to 23
+            dayOfWeek: { $dayOfWeek: { date: "$sentAt", timezone } }, // Mongo 1 (Sun) to 7 (Sat)
+            hourOfDay: { $hour: { date: "$sentAt", timezone } }, // 0 to 23
           },
         },
         {

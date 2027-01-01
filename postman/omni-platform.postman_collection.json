@@ -3611,6 +3611,7 @@
           "name": "Get Order Stats",
           "request": {
             "method": "GET",
+            "description": "Revenue is in `revenueByCurrency`. `totalRevenue` adds all currencies together. `paidOrFulfilledOrders` counts each order once.",
             "header": [
               {
                 "key": "Authorization",
@@ -3626,6 +3627,36 @@
                 "api",
                 "orders",
                 "stats"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Traffic Heatmap (time zone)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "description": "Customer messages per weekday and hour. `timezone` is optional (IANA name, default UTC); another value gives 400.",
+            "url": {
+              "raw": "{{baseUrl}}/api/analytics/traffic-heatmap?timezone=Asia/Kolkata",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "analytics",
+                "traffic-heatmap"
+              ],
+              "query": [
+                {
+                  "key": "timezone",
+                  "value": "Asia/Kolkata"
+                }
               ]
             }
           }

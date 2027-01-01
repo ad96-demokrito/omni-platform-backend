@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import {
   createPaymentTransaction,
@@ -10,6 +10,8 @@ import {
 import { handleRazorpayWebhookRequest, handleStripeWebhookRequest } from "../billing/payment-webhooks";
 
 export const paymentsRouter = Router();
+
+const canTakePayments = requireRole("owner", "admin", "agent"); // viewers are read-only
 
 // ==========================================
 // Authenticated API Routes
@@ -36,6 +38,7 @@ paymentsRouter.get(
 paymentsRouter.post(
   "/razorpay/link",
   requireAuth,
+  canTakePayments,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { orderId, callbackUrl, keyId, keySecret } = req.body;
@@ -58,6 +61,7 @@ paymentsRouter.post(
 paymentsRouter.post(
   "/stripe/link",
   requireAuth,
+  canTakePayments,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { orderId, successUrl, cancelUrl, secretKey } = req.body;
@@ -80,6 +84,7 @@ paymentsRouter.post(
 paymentsRouter.post(
   "/manual",
   requireAuth,
+  canTakePayments,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { orderId, amount, currency, reference } = req.body;

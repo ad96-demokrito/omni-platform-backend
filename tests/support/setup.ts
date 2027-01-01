@@ -11,7 +11,8 @@ vi.mock("../../src/modules/realtime/websocket.service", () => ({
   emitRealtimeEvent: vi.fn(async () => undefined),
   realtimeGateway: {},
 }));
-vi.mock("../../src/modules/webhooks/outgoing-webhooks.service", () => ({
+vi.mock("../../src/modules/webhooks/outgoing-webhooks.service", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   dispatchWebhookEvent: vi.fn(async () => undefined),
 }));
 vi.mock("../../src/modules/jobs/queue.service", async () => {

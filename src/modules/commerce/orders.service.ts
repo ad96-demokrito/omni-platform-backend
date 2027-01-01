@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { query, queryOne } from "../../db/pool";
+import { httpError, isUuid } from "../../utils/http-error";
 
 export interface OrderItem {
   productId?: string;
@@ -182,7 +183,7 @@ export async function listOrders(
   const countRow = await queryOne<{ count: string }>(
     `SELECT count(*)::text as count
      FROM orders o
-     JOIN contacts c ON c.id = o.contact_id
+     LEFT JOIN contacts c ON c.id = o.contact_id AND c.tenant_id = o.tenant_id
      WHERE ${whereClause}`,
     params
   );
@@ -191,7 +192,7 @@ export async function listOrders(
   const rows = await query<OrderRow>(
     `SELECT o.*, c.name AS contact_name, c.external_id AS contact_external_id
      FROM orders o
-     JOIN contacts c ON c.id = o.contact_id
+     LEFT JOIN contacts c ON c.id = o.contact_id AND c.tenant_id = o.tenant_id
      WHERE ${whereClause}
      ORDER BY o.created_at DESC
      LIMIT $${paramIdx} OFFSET $${paramIdx + 1}`,
@@ -208,11 +209,33 @@ export async function getOrder(tenantId: string, id: string): Promise<Order | nu
   const row = await queryOne<OrderRow>(
     `SELECT o.*, c.name AS contact_name, c.external_id AS contact_external_id
      FROM orders o
-     JOIN contacts c ON c.id = o.contact_id
+     LEFT JOIN contacts c ON c.id = o.contact_id AND c.tenant_id = o.tenant_id
      WHERE o.id = $1 AND o.tenant_id = $2`,
     [id, tenantId]
   );
   return row ? formatOrder(row) : null;
+}
+
+/** The foreign keys accept any existing row, also one of another workspace. */
+async function assertOwnContactAndConversation(
+  tenantId: string,
+  contactId: string,
+  conversationId?: string | null
+): Promise<void> {
+  const contact =
+    isUuid(contactId) &&
+    (await queryOne("SELECT id FROM contacts WHERE id = $1 AND tenant_id = $2", [contactId, tenantId]));
+  if (!contact) throw httpError(400, "contactId does not refer to an existing contact");
+  if (!conversationId) return;
+
+  const conversation =
+    isUuid(conversationId) &&
+    (await queryOne("SELECT id FROM conversations WHERE id = $1 AND tenant_id = $2 AND contact_id = $3", [
+      conversationId,
+      tenantId,
+      contactId,
+    ]));
+  if (!conversation) throw httpError(400, "conversationId does not refer to a conversation with this contact");
 }
 
 export async function createOrder(
@@ -233,6 +256,8 @@ export async function createOrder(
     metadata?: Record<string, any>;
   }
 ): Promise<Order> {
+  await assertOwnContactAndConversation(tenantId, data.contactId, data.conversationId);
+
   const id = uuidv4();
   const orderNumber = generateOrderNumber();
   const currency = data.currency || "INR";
@@ -338,48 +363,67 @@ export const ORDER_IS_REVENUE_SQL = `(
   AND status <> 'refunded' AND payment_status <> 'refunded'
 )`;
 
-export async function getOrderStats(tenantId: string): Promise<{
+export interface OrderStats {
   totalOrders: number;
+  /** All currencies added together; only meaningful with one currency. Use `revenueByCurrency`. */
   totalRevenue: number;
+  /** In whole units (rupees, dollars), largest first. Empty without paid orders. */
+  revenueByCurrency: { currency: string; amount: number }[];
   pendingCount: number;
   paidCount: number;
   completedCount: number;
-  pendingOrders?: number;
-  paidOrders?: number;
-  completedOrders?: number;
-  cancelledOrders?: number;
-}> {
-  const row = await queryOne<{
-    total_orders: string;
-    total_revenue: string;
-    pending_count: string;
-    paid_count: string;
-    completed_count: string;
+  pendingOrders: number;
+  paidOrders: number;
+  completedOrders: number;
+  cancelledOrders: number;
+  /** Orders that count as revenue, each counted once (a paid order can also be completed). */
+  paidOrFulfilledOrders: number;
+}
+
+export async function getOrderStats(tenantId: string): Promise<OrderStats> {
+  const rows = await query<{
+    currency: string;
+    revenue: string;
+    total: number;
+    pending: number;
+    paid: number;
+    completed: number;
+    cancelled: number;
+    counted: number;
   }>(
     `SELECT
-       count(*)::text AS total_orders,
-       COALESCE(SUM(total_amount) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}), 0)::text AS total_revenue,
-       count(*) FILTER (WHERE status = 'pending')::text AS pending_count,
-       count(*) FILTER (WHERE status = 'paid' OR payment_status = 'captured')::text AS paid_count,
-       count(*) FILTER (WHERE status = 'completed')::text AS completed_count
+       upper(currency) AS currency,
+       COALESCE(SUM(total_amount) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}), 0)::text AS revenue,
+       count(*)::int AS total,
+       (count(*) FILTER (WHERE status = 'pending'))::int AS pending,
+       (count(*) FILTER (WHERE status = 'paid' OR payment_status = 'captured'))::int AS paid,
+       (count(*) FILTER (WHERE status = 'completed'))::int AS completed,
+       (count(*) FILTER (WHERE status = 'cancelled'))::int AS cancelled,
+       (count(*) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}))::int AS counted
      FROM orders
-     WHERE tenant_id = $1`,
+     WHERE tenant_id = $1
+     GROUP BY upper(currency)
+     ORDER BY SUM(total_amount) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}) DESC NULLS LAST, 1`,
     [tenantId]
   );
 
-  const pending = parseInt(row?.pending_count || "0", 10);
-  const paid = parseInt(row?.paid_count || "0", 10);
-  const completed = parseInt(row?.completed_count || "0", 10);
+  const sum = (key: "total" | "pending" | "paid" | "completed" | "cancelled" | "counted"): number =>
+    rows.reduce((total, row) => total + row[key], 0);
+  const revenueByCurrency = rows
+    .filter((row) => row.counted > 0)
+    .map((row) => ({ currency: row.currency, amount: parseFloat(row.revenue) }));
 
   return {
-    totalOrders: parseInt(row?.total_orders || "0", 10),
-    totalRevenue: parseFloat(row?.total_revenue || "0"),
-    pendingCount: pending,
-    paidCount: paid,
-    completedCount: completed,
-    pendingOrders: pending,
-    paidOrders: paid,
-    completedOrders: completed,
-    cancelledOrders: 0,
+    totalOrders: sum("total"),
+    totalRevenue: Number(revenueByCurrency.reduce((total, row) => total + row.amount, 0).toFixed(2)),
+    revenueByCurrency,
+    pendingCount: sum("pending"),
+    paidCount: sum("paid"),
+    completedCount: sum("completed"),
+    pendingOrders: sum("pending"),
+    paidOrders: sum("paid"),
+    completedOrders: sum("completed"),
+    cancelledOrders: sum("cancelled"),
+    paidOrFulfilledOrders: sum("counted"),
   };
 }

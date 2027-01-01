@@ -1,6 +1,6 @@
 import { NextFunction, Response, Router } from "express";
 import multer from "multer";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { requireFeature } from "../billing/plan-limits.service";
 import { asyncHandler } from "../../middleware/async-handler";
 import { KnowledgeBaseService } from "./knowledge-base.service";
@@ -28,6 +28,8 @@ function receiveDocumentFile(req: AuthedRequest, res: Response, next: NextFuncti
 
 export const knowledgeBaseRouter = Router();
 knowledgeBaseRouter.use(requireAuth);
+
+const canWorkKnowledgeBases = requireRole("owner", "admin", "agent"); // viewers are read-only
 knowledgeBaseRouter.use(requireFeature("ai_copilot"));
 
 // GET /api/knowledge-bases - List all knowledge bases for tenant
@@ -43,6 +45,7 @@ knowledgeBaseRouter.get(
 // POST /api/knowledge-bases - Create new knowledge base
 knowledgeBaseRouter.post(
   "/",
+  canWorkKnowledgeBases,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { name, description, system_prompt, provider, model, temperature, is_active, metadata } = req.body;
@@ -82,6 +85,7 @@ knowledgeBaseRouter.get(
 // PATCH /api/knowledge-bases/:id - Update knowledge base
 knowledgeBaseRouter.patch(
   "/:id",
+  canWorkKnowledgeBases,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const kb = await KnowledgeBaseService.updateKnowledgeBase(tenantId, req.params.id, req.body);
@@ -95,6 +99,7 @@ knowledgeBaseRouter.patch(
 // DELETE /api/knowledge-bases/:id - Delete knowledge base
 knowledgeBaseRouter.delete(
   "/:id",
+  canWorkKnowledgeBases,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     await KnowledgeBaseService.deleteKnowledgeBase(tenantId, req.params.id);
@@ -115,6 +120,7 @@ knowledgeBaseRouter.get(
 // POST /api/knowledge-bases/:id/documents - Add document & auto-index
 knowledgeBaseRouter.post(
   "/:id/documents",
+  canWorkKnowledgeBases,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { title, source_type, source_url, raw_content, metadata } = req.body;
@@ -141,6 +147,7 @@ knowledgeBaseRouter.post(
 // POST /api/knowledge-bases/:id/documents/upload - Upload a .md/.txt/.pdf file, extract text & auto-index
 knowledgeBaseRouter.post(
   "/:id/documents/upload",
+  canWorkKnowledgeBases,
   receiveDocumentFile,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
@@ -190,6 +197,7 @@ knowledgeBaseRouter.post(
 // DELETE /api/knowledge-bases/:id/documents/:docId - Delete document
 knowledgeBaseRouter.delete(
   "/:id/documents/:docId",
+  canWorkKnowledgeBases,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     await KnowledgeBaseService.deleteDocument(tenantId, req.params.id, req.params.docId);

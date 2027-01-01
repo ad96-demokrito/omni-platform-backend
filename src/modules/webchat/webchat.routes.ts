@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import multer from "multer";
 import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { uploadMedia } from "../../db/object-storage";
 import { hitRateLimit, rateLimitByIp } from "../../middleware/rate-limit";
@@ -1712,6 +1712,8 @@ webchatRouter.get("/embed.js", (req: Request, res: Response) => {
 export const webchatTenantRouter = Router();
 webchatTenantRouter.use(requireAuth);
 
+const canManageWidgets = requireRole("owner", "admin"); // a widget is a channel
+
 /**
  * GET /api/channels/webchat/widgets
  * List all live chat widgets for the tenant
@@ -1745,6 +1747,7 @@ webchatTenantRouter.get(
  */
 webchatTenantRouter.post(
   "/widgets",
+  canManageWidgets,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const {
       displayName,
@@ -1796,6 +1799,7 @@ webchatTenantRouter.post(
  */
 webchatTenantRouter.put(
   "/widgets/:id",
+  canManageWidgets,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     const {
       displayName,
@@ -1847,6 +1851,7 @@ webchatTenantRouter.put(
  */
 webchatTenantRouter.delete(
   "/widgets/:id",
+  canManageWidgets,
   asyncHandler(async (req: AuthedRequest, res: Response) => {
     await deleteWebchatWidget(req.auth!.tenantId, req.params.id);
     res.json({ success: true, message: "Webchat widget deleted successfully" });

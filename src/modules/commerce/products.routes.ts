@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import {
   createProduct,
@@ -12,6 +12,8 @@ import {
 
 export const productsRouter = Router();
 productsRouter.use(requireAuth);
+
+const canWorkProducts = requireRole("owner", "admin", "agent"); // viewers are read-only
 
 // GET /api/products - List products with optional search, category, and isAvailable filters
 productsRouter.get(
@@ -61,6 +63,7 @@ productsRouter.get(
 // POST /api/products - Create a new product
 productsRouter.post(
   "/",
+  canWorkProducts,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const {
@@ -106,6 +109,7 @@ productsRouter.post(
 // PATCH /api/products/:id - Update product
 productsRouter.patch(
   "/:id",
+  canWorkProducts,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const product = await updateProduct(tenantId, req.params.id, req.body);
@@ -119,6 +123,7 @@ productsRouter.patch(
 // DELETE /api/products/:id - Delete product
 productsRouter.delete(
   "/:id",
+  canWorkProducts,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const deleted = await deleteProduct(tenantId, req.params.id);

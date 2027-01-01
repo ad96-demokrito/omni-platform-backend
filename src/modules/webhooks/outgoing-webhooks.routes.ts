@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import {
   createWebhookSubscription,
@@ -13,6 +13,8 @@ import {
 
 export const outgoingWebhooksRouter = Router();
 outgoingWebhooksRouter.use(requireAuth);
+// Reading too: a subscription holds its signing secret, and the delivery log holds customer messages.
+outgoingWebhooksRouter.use(requireRole("owner", "admin"));
 
 outgoingWebhooksRouter.get(
   "/",

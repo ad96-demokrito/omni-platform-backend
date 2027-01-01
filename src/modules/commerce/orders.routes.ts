@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import {
   createOrder,
@@ -14,6 +14,8 @@ import {
 
 export const ordersRouter = Router();
 ordersRouter.use(requireAuth);
+
+const canWorkOrders = requireRole("owner", "admin", "agent"); // viewers are read-only
 
 // GET /api/orders/stats - Summary statistics
 ordersRouter.get(
@@ -62,6 +64,7 @@ ordersRouter.get(
 // POST /api/orders - Create order
 ordersRouter.post(
   "/",
+  canWorkOrders,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const {
@@ -98,6 +101,7 @@ ordersRouter.post(
 // PATCH /api/orders/:id/status - Update order status & payment status
 ordersRouter.patch(
   "/:id/status",
+  canWorkOrders,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { status, paymentStatus } = req.body;
@@ -137,6 +141,7 @@ ordersRouter.patch(
 // POST /api/orders/:id/payment-link - Set payment link
 ordersRouter.post(
   "/:id/payment-link",
+  canWorkOrders,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
     const { paymentLink, paymentMethod } = req.body;

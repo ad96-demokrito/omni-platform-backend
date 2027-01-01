@@ -8,6 +8,11 @@ import { errorHandler } from "../../src/middleware/error-handler";
 import { authRouter } from "../../src/modules/auth/auth.routes";
 import { sendCampaignBatch } from "../../src/modules/campaigns/campaign-worker";
 import { analyticsRouter } from "../../src/modules/analytics/analytics.routes";
+import { contactsRouter } from "../../src/modules/contacts/contacts.routes";
+import { ordersRouter } from "../../src/modules/commerce/orders.routes";
+import { paymentsRouter } from "../../src/modules/commerce/payments.routes";
+import { productsRouter } from "../../src/modules/commerce/products.routes";
+import { outgoingWebhooksRouter } from "../../src/modules/webhooks/outgoing-webhooks.routes";
 import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { contactFieldsRouter } from "../../src/modules/contact-fields/contact-fields.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
@@ -15,7 +20,7 @@ import { dealsRouter } from "../../src/modules/deals/deals.routes";
 import { platformAuthRouter } from "../../src/modules/platform-auth/platform-auth.routes";
 import { platformStaffRouter } from "../../src/modules/platform-governance/platform-staff.routes";
 import { systemRouter } from "../../src/modules/system/system.routes";
-import { webchatRouter } from "../../src/modules/webchat/webchat.routes";
+import { webchatRouter, webchatTenantRouter } from "../../src/modules/webchat/webchat.routes";
 import { webhooksRouter } from "../../src/modules/webhooks/webhooks.routes";
 import { templateDraftsRouter } from "../../src/modules/whatsapp-onboarding/template-drafts.routes";
 import { templatesRouter } from "../../src/modules/whatsapp-onboarding/templates.routes";
@@ -39,7 +44,7 @@ export function tokenFor(tenantId: string, userId: string, role: string): string
   return `Bearer ${jwt.sign({ tenantId, userId, role }, process.env.JWT_SECRET!, { expiresIn: "1h" })}`;
 }
 
-export async function createUser(tenantId: string, role: "owner" | "agent"): Promise<string> {
+export async function createUser(tenantId: string, role: "owner" | "admin" | "agent" | "viewer"): Promise<string> {
   return insertId(
     `INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1, $2, 'not-a-hash', $3) RETURNING id`,
     [tenantId, `${role}-${randomUUID()}@example.test`, role]
@@ -164,6 +169,7 @@ export async function startApi(): Promise<TestApi> {
   app.use("/api/contact-fields", contactFieldsRouter);
   app.use("/api/template-drafts", templateDraftsRouter);
   app.use("/api/conversations", conversationsRouter);
+  app.use("/api/channels/webchat", webchatTenantRouter);
   app.use("/api/channels", templatesRouter);
   app.use("/api/auth", authRouter);
   app.use("/api/platform/auth", platformAuthRouter);
@@ -171,6 +177,11 @@ export async function startApi(): Promise<TestApi> {
   app.use("/api/webchat", webchatRouter);
   app.use("/api/deals", dealsRouter);
   app.use("/api/analytics", analyticsRouter);
+  app.use("/api/contacts", contactsRouter);
+  app.use("/api/products", productsRouter);
+  app.use("/api/orders", ordersRouter);
+  app.use("/api/payments", paymentsRouter);
+  app.use("/api/webhooks/subscriptions", outgoingWebhooksRouter);
   app.use("/api/system", systemRouter);
   app.use("/webhooks", webhooksRouter);
   app.use(errorHandler);

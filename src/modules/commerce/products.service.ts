@@ -270,7 +270,7 @@ export async function updateProduct(
 
 export async function deleteProduct(tenantId: string, id: string): Promise<boolean> {
   const result = await query(
-    `DELETE FROM products WHERE id = $1 AND tenant_id = $2`,
+    `DELETE FROM products WHERE id = $1 AND tenant_id = $2 RETURNING id`,
     [id, tenantId]
   );
   return result.length > 0;
