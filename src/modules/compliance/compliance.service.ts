@@ -1,9 +1,10 @@
-import { query, queryOne } from "../../db/pool";
+import { query, queryOne, withTransaction } from "../../db/pool";
+import { deleteMediaFolder } from "../../db/object-storage";
 import { getMongoDb } from "../../db/mongo";
 import { AuditService } from "../audit/audit.service";
 import { httpError } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
-import { removeContactsFromIndex } from "../search/search.service";
+import { removeContactsFromIndex, removeConversationMessagesFromIndex } from "../search/search.service";
 
 const log = logger.child({ module: "compliance-service" });
 
@@ -20,6 +21,37 @@ export interface ContactDataExportBundle {
   messages: any[];
   deals: any[];
   orders: any[];
+}
+
+const STATUS_EVENT_BATCH = 1000;
+
+/** Files that staff, customers and webchat visitors sent in these chats, also uploads that were never sent. */
+async function deleteChatFiles(tenantId: string, conversationIds: string[]): Promise<number> {
+  let deletedCount = 0;
+  for (const conversationId of conversationIds) {
+    deletedCount += await deleteMediaFolder(`${tenantId}/${conversationId}/`);
+    deletedCount += await deleteMediaFolder(`webchat/${tenantId}/${conversationId}/`);
+  }
+  return deletedCount;
+}
+
+async function removeFromSearch(tenantId: string, contactId: string, conversationIds: string[]): Promise<void> {
+  if (!process.env.ELASTICSEARCH_URL) return; // search is not set up here, so nothing was indexed
+  await removeConversationMessagesFromIndex(tenantId, conversationIds);
+  await removeContactsFromIndex([contactId]);
+}
+
+/** Messages and their delivery status records: a WhatsApp message id contains the phone number. */
+async function deleteChatMessages(tenantId: string, conversationIds: string[]): Promise<number> {
+  if (conversationIds.length === 0) return 0;
+  const mongo = await getMongoDb();
+  const ofTheseChats = { tenantId, conversationId: { $in: conversationIds } };
+  const messages = await mongo.collection("messages").find(ofTheseChats).project<{ id: string }>({ _id: 0, id: 1 }).toArray();
+  for (let start = 0; start < messages.length; start += STATUS_EVENT_BATCH) {
+    const messageIds = messages.slice(start, start + STATUS_EVENT_BATCH).map((message) => message.id);
+    await mongo.collection("message_status_events").deleteMany({ tenantId, messageId: { $in: messageIds } });
+  }
+  return (await mongo.collection("messages").deleteMany(ofTheseChats)).deletedCount;
 }
 
 export class ComplianceService {
@@ -92,8 +124,6 @@ export class ComplianceService {
       resourceType: "contact",
       resourceId: params.contactId,
       details: {
-        contactName: contact.name,
-        externalId: contact.external_id,
         messagesCount: messages.length,
         conversationsCount: conversations.length,
       },
@@ -124,7 +154,7 @@ export class ComplianceService {
 
   /**
    * GDPR Article 17: Right to Erasure ('Right to be Forgotten').
-   * Cascades permanent deletion across relational PostgreSQL entities and MongoDB chat collections.
+   * Cascades permanent deletion across Postgres, MongoDB, stored files and the search index.
    */
   public static async purgeContactData(params: {
     tenantId: string;
@@ -132,7 +162,10 @@ export class ComplianceService {
     actorId?: string;
     actorEmail?: string;
     ipAddress?: string;
-  }): Promise<{ message: string; deletedItemsCount: { conversations: number; messages: number } }> {
+  }): Promise<{
+    message: string;
+    deletedItemsCount: { conversations: number; messages: number; files: number };
+  }> {
     const contact = await queryOne<{ id: string; name: string; external_id: string }>(
       "SELECT id, name, external_id FROM contacts WHERE id = $1 AND tenant_id = $2",
       [params.contactId, params.tenantId]
@@ -149,31 +182,42 @@ export class ComplianceService {
     );
     const convIds = conversations.map((c) => c.id);
 
-    // 2. Delete MongoDB chat messages first. If this fails nothing else is removed, so the erasure can be repeated;
-    // without the conversations nobody could find the messages again.
+    // 2. Everything outside Postgres goes first. If a part fails, the contact and its conversations are still there, so
+    // the erasure can be repeated; without the conversations nobody could find the rest again.
     let deletedMessagesCount = 0;
-    if (convIds.length > 0) {
-      const mongo = await getMongoDb();
-      const deleteRes = await mongo.collection("messages").deleteMany({
-        tenantId: params.tenantId,
-        conversationId: { $in: convIds },
-      });
-      deletedMessagesCount = deleteRes.deletedCount;
+    let deletedFilesCount = 0;
+    try {
+      deletedFilesCount = await deleteChatFiles(params.tenantId, convIds);
+      await removeFromSearch(params.tenantId, params.contactId, convIds);
+      deletedMessagesCount = await deleteChatMessages(params.tenantId, convIds);
+    } catch (err) {
+      log.error("GDPR erasure stopped; it can be repeated", { tenantId: params.tenantId, contactId: params.contactId }, err);
+      throw httpError(
+        503,
+        "Not everything could be erased, so the contact was kept. Please try again in a few minutes.",
+        { expose: true, code: "ERASURE_INCOMPLETE" }
+      );
     }
 
-    // 3. Delete AI logs (they hold the texts of these chats), Deals and Orders
-    await query("DELETE FROM ai_logs WHERE tenant_id = $1 AND conversation_id = ANY($2::uuid[])", [params.tenantId, convIds]);
-    await query("DELETE FROM deals WHERE contact_id = $1 AND tenant_id = $2", [params.contactId, params.tenantId]);
-    await query("DELETE FROM orders WHERE contact_id = $1 AND tenant_id = $2", [params.contactId, params.tenantId]);
-
-    // 4. Delete Conversations & Contact in Postgres
-    await query("DELETE FROM conversations WHERE contact_id = $1 AND tenant_id = $2", [
-      params.contactId,
-      params.tenantId,
-    ]);
-    await query("DELETE FROM contacts WHERE id = $1 AND tenant_id = $2", [params.contactId, params.tenantId]);
-    removeContactsFromIndex([params.contactId]).catch((err) => {
-      log.warn("Failed to remove erased contact from search index", { contactId: params.contactId }, err);
+    // 3. Postgres, all or nothing. AI logs and webhook logs hold the texts of these chats.
+    await withTransaction(async (client) => {
+      const byContact = [params.tenantId, contact.id];
+      const byConversations = [params.tenantId, convIds];
+      await client.query("DELETE FROM ai_logs WHERE tenant_id = $1 AND conversation_id = ANY($2::uuid[])", byConversations);
+      await client.query(
+        "DELETE FROM webhook_delivery_logs WHERE tenant_id = $1 AND payload->>'conversation_id' = ANY($2::text[])",
+        byConversations
+      );
+      // Entries of earlier versions named the contact; the contact's id stays as proof of what was done.
+      await client.query(
+        `UPDATE audit_logs SET details = details - ARRAY['contactName', 'externalId', 'contactIdentifier']
+          WHERE tenant_id = $1 AND resource_type = 'contact' AND resource_id = $2`,
+        byContact
+      );
+      await client.query("DELETE FROM deals WHERE tenant_id = $1 AND contact_id = $2", byContact);
+      await client.query("DELETE FROM orders WHERE tenant_id = $1 AND contact_id = $2", byContact);
+      await client.query("DELETE FROM conversations WHERE tenant_id = $1 AND contact_id = $2", byContact);
+      await client.query("DELETE FROM contacts WHERE tenant_id = $1 AND id = $2", byContact);
     });
 
     // Audit log
@@ -185,9 +229,9 @@ export class ComplianceService {
       resourceType: "contact",
       resourceId: params.contactId,
       details: {
-        contactIdentifier: contact.external_id,
         deletedConversations: convIds.length,
         deletedMessages: deletedMessagesCount,
+        deletedFiles: deletedFilesCount,
       },
       ipAddress: params.ipAddress,
     });
@@ -204,6 +248,7 @@ export class ComplianceService {
       deletedItemsCount: {
         conversations: convIds.length,
         messages: deletedMessagesCount,
+        files: deletedFilesCount,
       },
     };
   }

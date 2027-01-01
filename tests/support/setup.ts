@@ -6,6 +6,7 @@ vi.mock("../../src/modules/search/search.service", () => ({
   indexMessage: vi.fn(async () => undefined),
   indexContact: vi.fn(async () => undefined),
   removeContactsFromIndex: vi.fn(async () => undefined),
+  removeConversationMessagesFromIndex: vi.fn(async () => undefined),
 }));
 vi.mock("../../src/modules/realtime/websocket.service", () => ({
   emitRealtimeEvent: vi.fn(async () => undefined),

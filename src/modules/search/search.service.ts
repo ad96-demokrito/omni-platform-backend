@@ -78,6 +78,18 @@ export async function removeContactsFromIndex(contactIds: string[]): Promise<voi
   });
 }
 
+/** Removes every message of these conversations from the index. */
+export async function removeConversationMessagesFromIndex(tenantId: string, conversationIds: string[]): Promise<void> {
+  if (conversationIds.length === 0) return;
+  const es = getElasticsearchClient();
+  await es.deleteByQuery({
+    index: MESSAGES_INDEX,
+    query: { bool: { filter: [{ term: { tenantId } }, { terms: { conversationId: conversationIds } }] } },
+    refresh: true,
+    ignore_unavailable: true,
+  });
+}
+
 export interface MessageSearchHit {
   id: string;
   conversationId: string;

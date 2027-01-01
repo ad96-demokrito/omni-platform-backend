@@ -6537,7 +6537,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "Owner only. Removes the contact, chats, messages, deals, orders and AI logs.",
+            "description": "Owner only. Removes the contact, chats, messages, files, search entries, deals, orders, AI logs and webhook logs. 503 ERASURE_INCOMPLETE: a part is unreachable, the contact was kept, try again.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"contactId\": \"{{contactId}}\"\n}"

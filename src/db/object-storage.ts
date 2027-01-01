@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  ListObjectsV2Command,
   HeadBucketCommand,
   CreateBucketCommand,
 } from "@aws-sdk/client-s3";
@@ -143,4 +144,30 @@ export async function getInvoiceObject(key: string): Promise<Buffer> {
 export async function deleteMedia(key: string): Promise<void> {
   const s3 = getS3Client();
   await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }));
+}
+
+const DELETE_CONCURRENCY = 10;
+
+/**
+ * Removes every object under a folder and returns how many there were. One request per object, because not every
+ * S3-compatible store offers the bulk delete. Needs permission to list the bucket.
+ */
+export async function deleteMediaFolder(folder: string): Promise<number> {
+  // "abc" would also match "abcd/...", and an empty prefix the whole bucket.
+  if (!/^[^/].*[^/]\/$/.test(folder)) throw new Error("A media folder must be a path that ends with one slash");
+  const s3 = getS3Client();
+  let deletedCount = 0;
+  let continuationToken: string | undefined;
+  do {
+    const page = await s3.send(
+      new ListObjectsV2Command({ Bucket: BUCKET, Prefix: folder, ContinuationToken: continuationToken })
+    );
+    const keys = (page.Contents ?? []).flatMap((object) => (object.Key ? [object.Key] : []));
+    for (let start = 0; start < keys.length; start += DELETE_CONCURRENCY) {
+      await Promise.all(keys.slice(start, start + DELETE_CONCURRENCY).map(deleteMedia));
+    }
+    deletedCount += keys.length;
+    continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return deletedCount;
 }
