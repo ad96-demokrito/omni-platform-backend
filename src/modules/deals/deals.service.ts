@@ -1,4 +1,5 @@
 import { query, queryOne } from "../../db/pool";
+import { httpError } from "../../utils/http-error";
 
 export interface Deal {
   id: string;
@@ -47,6 +48,58 @@ export async function updateDealStage(
     "UPDATE deals SET stage = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3 RETURNING *",
     [stage, dealId, tenantId]
   );
+}
+
+const MAX_TITLE_LENGTH = 500;
+const MAX_STAGE_LENGTH = 100;
+/** What the column holds: NUMERIC(12, 2). */
+const MAX_VALUE = 9_999_999_999.99;
+
+export interface DealChanges {
+  title?: string;
+  stage?: string;
+  /** In the smallest unit of the workspace's currency; null clears it. */
+  value?: number | null;
+}
+
+function parseText(raw: unknown, name: string, maxLength: number): string {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text || text.length > maxLength) throw httpError(400, `${name} must be text of 1 to ${maxLength} characters`);
+  return text;
+}
+
+/** Validates the fields of a change; fields that are not given stay as they are. */
+export function parseDealChanges(body: unknown): DealChanges {
+  const { title, stage, value } = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const changes: DealChanges = {};
+  if (title !== undefined) changes.title = parseText(title, "title", MAX_TITLE_LENGTH);
+  if (stage !== undefined) changes.stage = parseText(stage, "stage", MAX_STAGE_LENGTH);
+  if (value !== undefined) {
+    if (value !== null && !(typeof value === "number" && value >= 0 && value <= MAX_VALUE)) {
+      throw httpError(400, `value must be a number from 0 to ${MAX_VALUE}`);
+    }
+    changes.value = value;
+  }
+  if (Object.keys(changes).length === 0) throw httpError(400, "Nothing to change: send title, stage or value");
+  return changes;
+}
+
+export async function updateDeal(tenantId: string, dealId: string, changes: DealChanges): Promise<Deal | null> {
+  return queryOne<Deal>(
+    `UPDATE deals
+     SET title = COALESCE($3, title),
+         stage = COALESCE($4, stage),
+         value = CASE WHEN $5 THEN $6::numeric ELSE value END,
+         updated_at = now()
+     WHERE id = $1 AND tenant_id = $2
+     RETURNING *`,
+    [dealId, tenantId, changes.title ?? null, changes.stage ?? null, changes.value !== undefined, changes.value ?? null]
+  );
+}
+
+/** Returns the deleted deal, or null when this workspace has no such deal. */
+export async function deleteDeal(tenantId: string, dealId: string): Promise<Deal | null> {
+  return queryOne<Deal>("DELETE FROM deals WHERE id = $1 AND tenant_id = $2 RETURNING *", [dealId, tenantId]);
 }
 
 /** Simple pipeline summary: count + total value per stage. Powers a Kanban-style board. */

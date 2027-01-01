@@ -1,11 +1,27 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth";
+import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
-import { isUuid } from "../../utils/http-error";
-import { createDeal, listDeals, updateDealStage, getPipelineSummary } from "./deals.service";
+import { httpError, isUuid } from "../../utils/http-error";
+import { AuditService } from "../audit/audit.service";
+import {
+  createDeal,
+  deleteDeal,
+  getPipelineSummary,
+  listDeals,
+  parseDealChanges,
+  updateDeal,
+  updateDealStage,
+} from "./deals.service";
 
 export const dealsRouter = Router();
 dealsRouter.use(requireAuth);
+
+const canWorkDeals = requireRole("owner", "admin", "agent"); // viewers are read-only
+
+function dealIdOf(req: AuthedRequest): string {
+  if (!isUuid(req.params.id)) throw httpError(404, "Deal not found");
+  return req.params.id;
+}
 
 dealsRouter.get(
   "/",
@@ -57,5 +73,33 @@ dealsRouter.patch(
     const deal = await updateDealStage(req.auth!.tenantId, req.params.id, stage);
     if (!deal) return res.sendStatus(404);
     res.json(deal);
+  })
+);
+
+dealsRouter.patch(
+  "/:id",
+  canWorkDeals,
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const deal = await updateDeal(req.auth!.tenantId, dealIdOf(req), parseDealChanges(req.body));
+    if (!deal) throw httpError(404, "Deal not found");
+    res.json(deal);
+  })
+);
+
+dealsRouter.delete(
+  "/:id",
+  canWorkDeals,
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const deal = await deleteDeal(req.auth!.tenantId, dealIdOf(req));
+    if (!deal) throw httpError(404, "Deal not found");
+    await AuditService.record({
+      tenantId: req.auth!.tenantId,
+      userId: req.auth!.userId,
+      action: "deal.delete",
+      resourceType: "deal",
+      resourceId: deal.id,
+      details: { stage: deal.stage, value: deal.value },
+    });
+    res.sendStatus(204);
   })
 );
