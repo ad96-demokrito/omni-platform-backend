@@ -1,6 +1,5 @@
 import { randomUUID } from "crypto";
-import type { AddressInfo } from "net";
-import type { Server } from "http";
+import { createServer, type Server } from "http";
 import express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { query } from "../src/db/pool";
@@ -14,6 +13,7 @@ import {
   createPublishedFlow,
   createUser,
   createWorkspace,
+  listen,
   runCampaignWorker,
   startApi,
   tokenFor,
@@ -27,6 +27,7 @@ let other: Workspace;
 
 /** Stands in for Meta's template list. */
 let meta: Server;
+let metaOrigin = "";
 let metaTemplates: Record<string, unknown>[] = [];
 let metaStatus = 200;
 let metaCalls = 0;
@@ -47,15 +48,14 @@ beforeAll(async () => {
     if (metaStatus !== 200) return res.status(metaStatus).json({ error: { message: "nope" } });
     // Two pages, so a template on the second one must be found as well.
     const second = req.query.after === "1";
-    const base = `http://127.0.0.1:${(meta.address() as AddressInfo).port}`;
     return res.json({
       data: second ? metaTemplates.slice(1) : metaTemplates.slice(0, 1),
-      paging: second ? {} : { next: `${base}/${req.params.waba}/message_templates?after=1` },
+      paging: second ? {} : { next: `${metaOrigin}/${req.params.waba}/message_templates?after=1` },
     });
   });
-  meta = app.listen(0);
-  await new Promise<void>((resolve) => meta.once("listening", () => resolve()));
-  process.env.META_GRAPH_API_BASE_URL = `http://127.0.0.1:${(meta.address() as AddressInfo).port}`;
+  meta = createServer(app);
+  metaOrigin = await listen(meta);
+  process.env.META_GRAPH_API_BASE_URL = metaOrigin;
 
   api = await startApi();
   [workspace, other] = await Promise.all([createWorkspace(), createWorkspace()]);

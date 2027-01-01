@@ -1,8 +1,8 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from "http";
-import type { AddressInfo } from "net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WhatsAppAdapter } from "../src/modules/channels/adapters/whatsapp.adapter";
 import { ChannelSendError } from "../src/modules/channels/send-error";
+import { listen } from "./support/fixtures";
 
 let server: Server | undefined;
 
@@ -20,10 +20,10 @@ afterEach(async () => {
 async function metaAnswers(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<void> {
   server = createServer((req, res) => {
     req.resume();
-    req.on("end", () => handler(req, res));
+    // `listen` tries the port with a GET; messages are sent with POST
+    req.on("end", () => (req.method === "GET" ? res.end() : handler(req, res)));
   });
-  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
-  process.env.META_GRAPH_API_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.META_GRAPH_API_BASE_URL = await listen(server);
 }
 
 const metaError = (status: number, code: number) => (_req: IncomingMessage, res: ServerResponse) => {
