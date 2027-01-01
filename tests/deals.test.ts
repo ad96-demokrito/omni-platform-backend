@@ -116,6 +116,30 @@ describe("creating a deal", () => {
   });
 });
 
+describe("what a deal shows", () => {
+  const list = async (auth = workspace.auth) => (await api.request("GET", "/api/deals", { auth })).body;
+
+  it("names the contact in the list and in every answer", async () => {
+    const contact = await createContact(workspace, { name: "Priya" });
+    const expected = { contactId: contact.id, contactName: "Priya", contactExternalId: contact.phone, createdAt: expect.any(String) };
+    const body = { contactId: contact.id, title: "Named", stage: "Lead" };
+    const created = await api.request("POST", "/api/deals", { auth: workspace.auth, body });
+    expect(created.body).toMatchObject({ ...expected, contact_id: contact.id });
+    const { id } = created.body;
+    expect((await list()).find((deal: { id: string }) => deal.id === id)).toMatchObject(expected);
+    expect((await patch({ title: "Renamed" }, workspace.auth, id)).body).toMatchObject({ ...expected, title: "Renamed" });
+    const moved = await api.request("PATCH", `/api/deals/${id}/stage`, { auth: workspace.auth, body: { stage: "Won" } });
+    expect(moved.body).toMatchObject({ ...expected, stage: "Won" });
+  });
+
+  it("does not name a contact of another workspace on an old wrong deal", async () => {
+    const foreign = await createContact(other, { name: "Secret" });
+    await query("INSERT INTO deals (tenant_id, contact_id, title) VALUES ($1, $2, 'Wrong')", [workspace.tenantId, foreign.id]);
+    const wrong = (await list()).find((deal: { title: string }) => deal.title === "Wrong");
+    expect(wrong).toMatchObject({ contactName: null, contactExternalId: null });
+  });
+});
+
 describe("access", () => {
   it.each(["another workspace", "a viewer", "nobody"])("is refused to %s", async (who) => {
     const [auth, status] = { "another workspace": [other.auth, 404], "a viewer": [viewer, 403], nobody: ["", 401] }[who] as [string, number];

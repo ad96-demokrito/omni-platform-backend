@@ -10,7 +10,20 @@ export interface Deal {
   value: string | null; // numeric comes back as string from pg — caller parses if needed
   created_at: string;
   updated_at: string;
+  /** The same in the names the web app uses, with who the deal is about. */
+  contactId: string;
+  contactName: string | null;
+  contactExternalId: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
+
+/** Reads deals from `source`, a table or the rows a statement just changed. The name is only joined within a workspace. */
+const selectDeals = (source: string): string =>
+  `SELECT d.*, d.contact_id AS "contactId", c.name AS "contactName", c.external_id AS "contactExternalId",
+          d.created_at AS "createdAt", d.updated_at AS "updatedAt"
+   FROM ${source} d
+   LEFT JOIN contacts c ON c.id = d.contact_id AND c.tenant_id = d.tenant_id`;
 
 /** Returns null when this workspace has no such contact: the foreign key alone would accept any workspace's. */
 export async function createDeal(params: {
@@ -21,10 +34,12 @@ export async function createDeal(params: {
   value?: number;
 }): Promise<Deal | null> {
   return queryOne<Deal>(
-    `INSERT INTO deals (tenant_id, contact_id, title, stage, value)
-     SELECT c.tenant_id, c.id, $3, COALESCE($4, 'new'), $5::numeric
-     FROM contacts c WHERE c.id = $2 AND c.tenant_id = $1
-     RETURNING *`,
+    `WITH changed AS (
+       INSERT INTO deals (tenant_id, contact_id, title, stage, value)
+       SELECT c.tenant_id, c.id, $3, COALESCE($4, 'new'), $5::numeric
+       FROM contacts c WHERE c.id = $2 AND c.tenant_id = $1
+       RETURNING *
+     ) ${selectDeals("changed")}`,
     [params.tenantId, params.contactId, params.title, params.stage ?? null, params.value ?? null]
   );
 }
@@ -34,9 +49,9 @@ export async function listDeals(
   filter: { stage?: string; contactId?: string } = {}
 ): Promise<Deal[]> {
   return query<Deal>(
-    `SELECT * FROM deals
-     WHERE tenant_id = $1 AND ($2::text IS NULL OR stage = $2) AND ($3::uuid IS NULL OR contact_id = $3)
-     ORDER BY updated_at DESC`,
+    `${selectDeals("deals")}
+     WHERE d.tenant_id = $1 AND ($2::text IS NULL OR d.stage = $2) AND ($3::uuid IS NULL OR d.contact_id = $3)
+     ORDER BY d.updated_at DESC`,
     [tenantId, filter.stage ?? null, filter.contactId ?? null]
   );
 }
@@ -47,7 +62,9 @@ export async function updateDealStage(
   stage: string
 ): Promise<Deal | null> {
   return queryOne<Deal>(
-    "UPDATE deals SET stage = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3 RETURNING *",
+    `WITH changed AS (
+       UPDATE deals SET stage = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3 RETURNING *
+     ) ${selectDeals("changed")}`,
     [stage, dealId, tenantId]
   );
 }
@@ -88,20 +105,25 @@ export function parseDealChanges(body: unknown): DealChanges {
 
 export async function updateDeal(tenantId: string, dealId: string, changes: DealChanges): Promise<Deal | null> {
   return queryOne<Deal>(
-    `UPDATE deals
-     SET title = COALESCE($3, title),
-         stage = COALESCE($4, stage),
-         value = CASE WHEN $5 THEN $6::numeric ELSE value END,
-         updated_at = now()
-     WHERE id = $1 AND tenant_id = $2
-     RETURNING *`,
+    `WITH changed AS (
+       UPDATE deals
+       SET title = COALESCE($3, title),
+           stage = COALESCE($4, stage),
+           value = CASE WHEN $5 THEN $6::numeric ELSE value END,
+           updated_at = now()
+       WHERE id = $1 AND tenant_id = $2
+       RETURNING *
+     ) ${selectDeals("changed")}`,
     [dealId, tenantId, changes.title ?? null, changes.stage ?? null, changes.value !== undefined, changes.value ?? null]
   );
 }
 
 /** Returns the deleted deal, or null when this workspace has no such deal. */
-export async function deleteDeal(tenantId: string, dealId: string): Promise<Deal | null> {
-  return queryOne<Deal>("DELETE FROM deals WHERE id = $1 AND tenant_id = $2 RETURNING *", [dealId, tenantId]);
+export async function deleteDeal(
+  tenantId: string,
+  dealId: string
+): Promise<Pick<Deal, "id" | "stage" | "value"> | null> {
+  return queryOne("DELETE FROM deals WHERE id = $1 AND tenant_id = $2 RETURNING id, stage, value", [dealId, tenantId]);
 }
 
 /** Simple pipeline summary: count + total value per stage. Powers a Kanban-style board. */
