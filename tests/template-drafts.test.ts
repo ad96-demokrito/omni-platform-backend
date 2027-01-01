@@ -99,8 +99,8 @@ describe("writing a draft", () => {
 
     const list = (await call("GET", `?channelId=${owner.channelId}`, undefined, agentAuth)).body;
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ id: draft.id, channelId: owner.channelId });
-    expect(list[0]).not.toHaveProperty("components");
+    expect(list[0]).toMatchObject({ id: draft.id, channelId: owner.channelId, components: [body] });
+    expect(list[0]).not.toHaveProperty("setup");
     expect([creates, lists]).toEqual([0, 0]);
   });
 

@@ -143,14 +143,21 @@ function parseContent(tenantId: string, input: Record<string, unknown>, current:
 }
 
 /** Drafts that were not submitted, newest change first, without their content. At most MAX_DRAFTS can exist. */
-export async function listTemplateDrafts(tenantId: string, channelId?: string): Promise<TemplateDraftSummary[]> {
+/** The message itself is included, so that the list can show it; the values are not. */
+export async function listTemplateDrafts(
+  tenantId: string,
+  channelId?: string
+): Promise<(TemplateDraftSummary & Pick<TemplateDraft, "components">)[]> {
   const rows = await query<DraftRow>(
-    `SELECT ${SUMMARY_COLUMNS} FROM template_drafts
+    `SELECT ${SUMMARY_COLUMNS}, components FROM template_drafts
      WHERE tenant_id = $1 AND status <> 'submitted' AND ($2::uuid IS NULL OR channel_id = $2)
      ORDER BY updated_at DESC LIMIT ${MAX_DRAFTS}`,
     [tenantId, channelId ?? null]
   );
-  return rows.map(toSummary);
+  return rows.map((row) => ({
+    ...toSummary(row),
+    components: withFreshLinks(tenantId, row.components) as TemplateComponent[],
+  }));
 }
 
 async function loadRow(tenantId: string, id: string): Promise<DraftRow> {
