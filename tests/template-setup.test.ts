@@ -138,7 +138,7 @@ describe("contact fields", () => {
     expect((await api.request("GET", "/api/contact-fields")).status).toBe(401);
     expect((await call("PATCH", url, { label: "x" }, other.auth)).status).toBe(404);
     expect((await call("DELETE", url, undefined, other.auth)).status).toBe(404);
-    expect((await call("GET", `${url}/usage`, undefined, other.auth)).status).toBe(404);
+    expect((await call("GET", "/api/contact-fields/usage?key=a%20b")).status).toBe(400);
     expect((await call("DELETE", "/api/contact-fields/x")).status).toBe(404);
     expect((await call("DELETE", url)).status).toBe(204);
     const actions = await query("SELECT action FROM audit_logs WHERE tenant_id = $1 ORDER BY created_at", [owner.tenantId]);
@@ -290,9 +290,16 @@ describe("who uses a setup", () => {
     await call("PUT", setupUrl(), setup);
     const { body: field } = await addField("city", "x");
     const url = `/api/contact-fields/${field.id}`;
-    expect((await call("GET", `${url}/usage`)).body).toEqual({
+    const usageUrl = "/api/contact-fields/usage?key=city";
+    expect((await call("GET", usageUrl)).body).toEqual({
       templates: [{ name: "order", language: "en" }],
       flows: expected,
+    });
+    expect((await call("GET", usageUrl, undefined, other.auth)).body).toEqual({ templates: [], flows: [] });
+    // order_id has its own fallback in the setup, so its default reaches no flow.
+    expect((await call("GET", "/api/contact-fields/usage?key=order_id")).body).toEqual({
+      templates: [{ name: "order", language: "en" }],
+      flows: [],
     });
     const refused = await call("DELETE", url);
     expect(refused.status).toBe(409);

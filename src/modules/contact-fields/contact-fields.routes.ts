@@ -11,6 +11,7 @@ import {
   getFieldCoverage,
   listContactFields,
   parseCoverageKeys,
+  parseFieldKey,
   updateContactField,
 } from "./contact-fields.service";
 
@@ -52,11 +53,11 @@ contactFieldsRouter.get(
   })
 );
 
+/** What a changed default of `key` reaches. Works for fields without a stored row, which have no id yet. */
 contactFieldsRouter.get(
-  "/:id/usage",
+  "/usage",
   asyncHandler(async (req: AuthedRequest, res) => {
-    const field = await getContactField(req.auth!.tenantId, fieldIdOf(req));
-    res.json(await usageOfField(req.auth!.tenantId, field.key));
+    res.json(await usageOfField(req.auth!.tenantId, parseFieldKey(req.query.key)));
   })
 );
 

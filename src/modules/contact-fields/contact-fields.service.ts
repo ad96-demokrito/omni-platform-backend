@@ -173,6 +173,11 @@ export function parseCoverageKeys(value: unknown): string[] {
   return keys;
 }
 
+export function parseFieldKey(value: unknown): string {
+  if (typeof value !== "string" || !USABLE_KEY.test(value)) throw httpError(400, "key must be the name of a field");
+  return value;
+}
+
 export async function getFieldCoverage(tenantId: string, channelId: string, keys: string[]): Promise<FieldCoverage> {
   const channel = await queryOne("SELECT 1 FROM channels WHERE id = $1 AND tenant_id = $2", [channelId, tenantId]);
   if (!channel) throw httpError(404, "Channel not found");

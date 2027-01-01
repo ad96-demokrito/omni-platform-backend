@@ -255,7 +255,7 @@ export async function flowsFollowing(
   );
 }
 
-/** The templates whose setup reads a contact field, and the published flows that follow them. */
+/** The templates whose setup reads a contact field, and the published flows that a changed default reaches. */
 export async function usageOfField(
   tenantId: string,
   field: string
@@ -264,10 +264,16 @@ export async function usageOfField(
     "SELECT name, language, setup FROM template_setups WHERE tenant_id = $1 ORDER BY name, language",
     [tenantId]
   );
-  const templates = rows
-    .filter((row) => fieldsUsedBy(row.setup).has(field))
-    .map(({ name, language }) => ({ name, language }));
-  return { templates, flows: await flowsFollowing(tenantId, templates) };
+  const templates = rows.filter((row) => fieldsUsedBy(row.setup).has(field));
+  // A value with its own fallback never uses the field's default.
+  const probe = new Map([[field, "default"]]);
+  const affected = templates.filter(
+    ({ setup }) => JSON.stringify(applyFieldDefaults(setup, probe)) !== JSON.stringify(setup)
+  );
+  return {
+    templates: templates.map(({ name, language }) => ({ name, language })),
+    flows: await flowsFollowing(tenantId, affected),
+  };
 }
 
 /** The setup filled in for the contact of a conversation, or null when the template has no setup. */

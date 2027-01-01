@@ -5765,15 +5765,20 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/contact-fields/{{contactFieldId}}/usage",
+              "raw": "{{baseUrl}}/api/contact-fields/usage?key=city",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
                 "contact-fields",
-                "{{contactFieldId}}",
                 "usage"
+              ],
+              "query": [
+                {
+                  "key": "key",
+                  "value": "city"
+                }
               ]
             },
             "description": "Templates whose setup reads the field, and the published flows that follow them."
