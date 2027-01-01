@@ -107,16 +107,24 @@ interface MessageStatusEventDoc {
   timestamp: Date;
 }
 
+/**
+ * The key if it is one of this tenant's own files. A message can hold any link its sender typed, so a key found in one
+ * must never be signed unchecked: that would hand out another tenant's file.
+ */
+function ownMediaKey(tenantId: string, key: unknown): string | undefined {
+  return isSafeMediaKey(key) && tenantOwnsKey(tenantId, key) ? key : undefined;
+}
+
 /** Re-links each carousel card's stored file with a fresh signed URL (stored URLs would go stale). */
-function withSignedCarouselMedia(content: Record<string, any>): Record<string, any> {
+function withSignedCarouselMedia(tenantId: string, content: Record<string, any>): Record<string, any> {
   const cards: unknown = content?.carouselCards;
   if (!Array.isArray(cards)) return content;
   return {
     ...content,
-    carouselCards: cards.map((card: Record<string, any>) => ({
-      ...card,
-      mediaUrl: isSafeMediaKey(card?.mediaStorageKey) ? signedMediaUrl(card.mediaStorageKey) : card?.headerValue,
-    })),
+    carouselCards: cards.map((card: Record<string, any>) => {
+      const key = ownMediaKey(tenantId, card?.mediaStorageKey);
+      return { ...card, mediaUrl: key ? signedMediaUrl(key) : card?.headerValue };
+    }),
   };
 }
 
@@ -137,7 +145,7 @@ function toMessage(doc: MessageDoc): Message {
   const isoDate = doc.sentAt ? new Date(doc.sentAt).toISOString() : new Date().toISOString();
   const storedUrl = doc.content?.headerValue || doc.content?.mediaUrl || doc.content?.mediaProviderId;
   // Old rows only kept a /api/media/file?key= URL, so recover the key from it.
-  const mediaStorageKey: string | undefined = doc.content?.mediaStorageKey || keyFromMediaUrl(storedUrl);
+  const mediaStorageKey = ownMediaKey(doc.tenantId, doc.content?.mediaStorageKey || keyFromMediaUrl(storedUrl));
   // The stored URL may have expired (presigned) or be relative to the wrong origin, so a file we hold
   // is always re-linked with a fresh signed URL.
   const mediaUrl = mediaStorageKey ? signedMediaUrl(mediaStorageKey) : storedUrl;
@@ -154,7 +162,7 @@ function toMessage(doc: MessageDoc): Message {
     text,
     mediaUrl,
     mediaStorageKey,
-    content: withSignedCarouselMedia(doc.content),
+    content: withSignedCarouselMedia(doc.tenantId, doc.content),
     sender_user_id: doc.senderUserId,
     senderUserId: doc.senderUserId,
     senderType: doc.direction === "inbound" ? "customer" : (doc.senderUserId ? "agent" : "bot"),
