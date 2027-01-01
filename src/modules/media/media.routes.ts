@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import { Readable } from "stream";
 import multer from "multer";
 import jwt from "jsonwebtoken";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { AuthedRequest, requireAuth } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { getMediaDownloadUrl, getMediaObject, uploadMedia } from "../../db/object-storage";
@@ -47,7 +47,7 @@ mediaRouter.post(
 
     const tenantId = req.auth!.tenantId;
     const sanitizedFilename = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const key = `${tenantId}/templates/${Date.now()}-${uuidv4().slice(0, 8)}_${sanitizedFilename}`;
+    const key = `${tenantId}/templates/${Date.now()}-${randomUUID().slice(0, 8)}_${sanitizedFilename}`;
 
     await uploadMedia({ key, body: file.buffer, contentType });
 

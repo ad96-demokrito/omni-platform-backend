@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne } from "../../db/pool";
 import { generateHmacSignature, generateWebhookSecret } from "../../utils/crypto";
 import { logger } from "../../utils/logger";
@@ -152,7 +152,7 @@ export async function executeWebhookDelivery(
   payload: any,
   attempt: number = 1
 ): Promise<{ success: boolean; statusCode?: number; error?: string }> {
-  const deliveryId = uuidv4();
+  const deliveryId = randomUUID();
   const timestamp = new Date().toISOString();
   const serializedBody = JSON.stringify({
     id: deliveryId,

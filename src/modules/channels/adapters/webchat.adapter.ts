@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { ChannelAdapter, NormalizedMessage, OutboundMessage, MessageStatusUpdate } from "./channel-adapter.interface";
 
 /**
@@ -29,7 +29,7 @@ export class WebchatAdapter implements ChannelAdapter {
         type: msg.type || (msg.mediaUrl ? (msg.type || "image") : "text"),
         text: msg.text,
         mediaUrl: msg.mediaUrl,
-        providerMessageId: msg.providerMessageId || `wc_in_${uuidv4()}`,
+        providerMessageId: msg.providerMessageId || `wc_in_${randomUUID()}`,
         raw: msg,
         receivedAt: msg.receivedAt ? new Date(msg.receivedAt) : new Date(),
       },
@@ -54,7 +54,7 @@ export class WebchatAdapter implements ChannelAdapter {
     _credentials: Record<string, any>
   ): Promise<{ providerMessageId: string }> {
     // For Webchat, outbound delivery is direct via real-time WebSocket & database persistence
-    const providerMessageId = `wc_out_${uuidv4()}`;
+    const providerMessageId = `wc_out_${randomUUID()}`;
     return { providerMessageId };
   }
 

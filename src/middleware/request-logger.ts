@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { Logger, logger, redactUrl, sanitizeMeta } from "../utils/logger";
 import { AuthedRequest } from "./auth";
 
@@ -18,7 +18,7 @@ declare global {
  * Assigns a unique X-Request-Id to every request and logs entry / completion metrics.
  */
 export function requestLogger(req: Request, res: Response, next: NextFunction): void {
-  const reqId = (req.headers["x-request-id"] as string) || uuidv4();
+  const reqId = (req.headers["x-request-id"] as string) || randomUUID();
   req.id = reqId;
   res.setHeader("X-Request-Id", reqId);
 

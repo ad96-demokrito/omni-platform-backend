@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne } from "../../db/pool";
 import { httpError, isUuid } from "../../utils/http-error";
 
@@ -258,7 +258,7 @@ export async function createOrder(
 ): Promise<Order> {
   await assertOwnContactAndConversation(tenantId, data.contactId, data.conversationId);
 
-  const id = uuidv4();
+  const id = randomUUID();
   const orderNumber = generateOrderNumber();
   const currency = data.currency || "INR";
 

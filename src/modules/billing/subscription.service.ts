@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne, withTransaction } from "../../db/pool";
 import { AuditService } from "../audit/audit.service";
 import { emailService } from "../email/email.service";
@@ -436,7 +436,7 @@ export async function sandboxRenew(tenantId: string): Promise<SubscriptionSummar
   const outcome = await recordRenewal({
     gateway: "sandbox",
     gatewaySubscriptionId: sub.gateway_subscription_id,
-    paymentId: `sandbox_renewal_${uuidv4()}`,
+    paymentId: `sandbox_renewal_${randomUUID()}`,
     amountMinor: toMinorUnits(num(sub.total), sub.currency.trim() as BillingCurrency),
     currency: sub.currency.trim(),
   });

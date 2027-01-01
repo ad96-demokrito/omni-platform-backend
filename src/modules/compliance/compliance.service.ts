@@ -1,6 +1,7 @@
 import { query, queryOne } from "../../db/pool";
 import { getMongoDb } from "../../db/mongo";
 import { AuditService } from "../audit/audit.service";
+import { httpError } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
 import { removeContactsFromIndex } from "../search/search.service";
 
@@ -36,38 +37,38 @@ export class ComplianceService {
   }): Promise<ContactDataExportBundle> {
     // 1. Fetch Contact
     const contact = await queryOne(
-      "SELECT id, tenant_id, channel_id, external_id, name, attributes, created_at, updated_at FROM contacts WHERE id = $1 AND tenant_id = $2",
+      "SELECT id, tenant_id, channel_id, external_id, name, attributes, opt_in_status, opt_in_source, opt_in_changed_at, created_at FROM contacts WHERE id = $1 AND tenant_id = $2",
       [params.contactId, params.tenantId]
     );
 
     if (!contact) {
-      throw new Error("Contact not found in this workspace");
+      throw httpError(404, "Contact not found in this workspace");
     }
 
     // 2. Fetch Conversations
     const conversations = await query(
-      "SELECT id, channel_id, channel_type, status, last_message_at, created_at FROM conversations WHERE contact_id = $1 AND tenant_id = $2",
+      `SELECT c.id, c.channel_id, ch.type AS channel_type, c.status, c.last_message_at, c.created_at
+         FROM conversations c
+         JOIN channels ch ON ch.id = c.channel_id AND ch.tenant_id = c.tenant_id
+        WHERE c.contact_id = $1 AND c.tenant_id = $2`,
       [params.contactId, params.tenantId]
     );
 
     const convIds = conversations.map((c) => c.id);
 
-    // 3. Fetch Messages from MongoDB
+    // 3. Fetch Messages from MongoDB. A failure stops the export: an incomplete one must not look complete.
     let messages: any[] = [];
     if (convIds.length > 0) {
-      try {
-        const mongo = await getMongoDb();
-        messages = await mongo
-          .collection("messages")
-          .find({
-            conversationId: { $in: convIds },
-          })
-          .project({ _id: 0 })
-          .sort({ sentAt: 1 })
-          .toArray();
-      } catch (err: any) {
-        log.warn("Failed to retrieve mongo messages for GDPR export", { error: err.message });
-      }
+      const mongo = await getMongoDb();
+      messages = await mongo
+        .collection("messages")
+        .find({
+          tenantId: params.tenantId,
+          conversationId: { $in: convIds },
+        })
+        .project({ _id: 0 })
+        .sort({ sentAt: 1 })
+        .toArray();
     }
 
     // 4. Fetch CRM Deals
@@ -78,7 +79,7 @@ export class ComplianceService {
 
     // 5. Fetch Commerce Orders
     const orders = await query(
-      "SELECT id, order_number, status, total_amount, currency, items, payment_status, created_at FROM orders WHERE contact_id = $1 AND tenant_id = $2",
+      "SELECT id, order_number, status, total_amount, currency, items, shipping_address, payment_status, created_at FROM orders WHERE contact_id = $1 AND tenant_id = $2",
       [params.contactId, params.tenantId]
     );
 
@@ -138,7 +139,7 @@ export class ComplianceService {
     );
 
     if (!contact) {
-      throw new Error("Contact not found in this workspace");
+      throw httpError(404, "Contact not found in this workspace");
     }
 
     // 1. Get conversation IDs
@@ -148,21 +149,20 @@ export class ComplianceService {
     );
     const convIds = conversations.map((c) => c.id);
 
-    // 2. Delete MongoDB chat messages
+    // 2. Delete MongoDB chat messages first. If this fails nothing else is removed, so the erasure can be repeated;
+    // without the conversations nobody could find the messages again.
     let deletedMessagesCount = 0;
     if (convIds.length > 0) {
-      try {
-        const mongo = await getMongoDb();
-        const deleteRes = await mongo.collection("messages").deleteMany({
-          conversationId: { $in: convIds },
-        });
-        deletedMessagesCount = deleteRes.deletedCount;
-      } catch (err: any) {
-        log.warn("Failed to delete mongo messages for GDPR erasure", { error: err.message });
-      }
+      const mongo = await getMongoDb();
+      const deleteRes = await mongo.collection("messages").deleteMany({
+        tenantId: params.tenantId,
+        conversationId: { $in: convIds },
+      });
+      deletedMessagesCount = deleteRes.deletedCount;
     }
 
-    // 3. Delete Deals and Orders
+    // 3. Delete AI logs (they hold the texts of these chats), Deals and Orders
+    await query("DELETE FROM ai_logs WHERE tenant_id = $1 AND conversation_id = ANY($2::uuid[])", [params.tenantId, convIds]);
     await query("DELETE FROM deals WHERE contact_id = $1 AND tenant_id = $2", [params.contactId, params.tenantId]);
     await query("DELETE FROM orders WHERE contact_id = $1 AND tenant_id = $2", [params.contactId, params.tenantId]);
 

@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import multer from "multer";
 import jwt from "jsonwebtoken";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { uploadMedia } from "../../db/object-storage";
@@ -350,7 +350,7 @@ webchatRouter.post(
     const { kind, contentType } = classifyUpload(req.file);
 
     const safeFilename = req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const key = `webchat/${visitor.tenantId}/${visitor.conversationId}/${uuidv4()}_${safeFilename}`;
+    const key = `webchat/${visitor.tenantId}/${visitor.conversationId}/${randomUUID()}_${safeFilename}`;
 
     await uploadMedia({ key, body: req.file.buffer, contentType });
 

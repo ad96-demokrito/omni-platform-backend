@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne, withTransaction } from "../../db/pool";
 import { AuditService } from "../audit/audit.service";
 import { logger } from "../../utils/logger";
@@ -296,7 +296,7 @@ export async function startPaidCheckout(input: {
     [
       tenantId,
       gateway,
-      `pending:${uuidv4()}`,
+      `pending:${randomUUID()}`,
       plan.id,
       billingCycle,
       currency,

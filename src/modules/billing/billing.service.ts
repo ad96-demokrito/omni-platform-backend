@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne } from "../../db/pool";
 import { getMongoDb } from "../../db/mongo";
 import { AuditService } from "../audit/audit.service";
@@ -650,12 +650,12 @@ export class BillingService {
         billingCycle,
         paymentMethod: "free_tier",
         gateway: "free",
-        transactionReference: `free_${uuidv4().substring(0, 8)}`,
+        transactionReference: `free_${randomUUID().substring(0, 8)}`,
         notes: `Free plan activated by ${actorEmail || actorId}`,
         sendReceiptEmail: false,
       });
       return {
-        sessionId: `free_act_${uuidv4().substring(0, 8)}`,
+        sessionId: `free_act_${randomUUID().substring(0, 8)}`,
         gateway: "free",
         planId: plan.id,
         planName: plan.name,

@@ -1,5 +1,5 @@
 import type { Filter } from "mongodb";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { getMongoDb } from "../../db/mongo";
 import { query, queryOne } from "../../db/pool";
 import {
@@ -272,7 +272,7 @@ export async function recordInboundMessage(params: {
   }
 
   const doc: MessageDoc = {
-    id: uuidv4(),
+    id: randomUUID(),
     tenantId,
     conversationId,
     direction: "inbound",
@@ -511,7 +511,7 @@ export async function sendOutboundMessage(params: {
   }
 
   const doc: MessageDoc = {
-    id: uuidv4(),
+    id: randomUUID(),
     tenantId,
     conversationId,
     direction: "outbound",
@@ -724,7 +724,7 @@ export async function recordMessageStatusEvent(params: {
   let isDuplicate = false;
   try {
     await statusEventsCol.insertOne({
-      id: uuidv4(),
+      id: randomUUID(),
       tenantId,
       messageId: messageDoc?.id || "unknown",
       providerMessageId,

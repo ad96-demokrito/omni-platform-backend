@@ -6487,6 +6487,75 @@
           }
         }
       ]
+    },
+    {
+      "name": "25. Contact data export and erasure (plan 042)",
+      "item": [
+        {
+          "name": "Export a contact's data",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Owner or admin. 404 for a contact of another workspace.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contactId\": \"{{contactId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/compliance/export",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "compliance",
+                "export"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Erase a contact (cannot be undone)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Owner only. Removes the contact, chats, messages, deals, orders and AI logs.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contactId\": \"{{contactId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/compliance/purge",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "compliance",
+                "purge"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

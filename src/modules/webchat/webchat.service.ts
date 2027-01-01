@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import jwt from "jsonwebtoken";
 import { query, queryOne, withTransaction } from "../../db/pool";
 import { findOrCreateContact } from "../contacts/contacts.service";
@@ -569,7 +569,7 @@ export async function initVisitorSession(params: {
   const visitorSessionId =
     params.visitorSessionId && params.visitorSessionId.trim()
       ? params.visitorSessionId.trim()
-      : `guest_${uuidv4().replace(/-/g, "")}`;
+      : `guest_${randomUUID().replace(/-/g, "")}`;
 
   // Find or create Contact
   const contact = await findOrCreateContact({
@@ -595,7 +595,7 @@ export async function initVisitorSession(params: {
       ...metadata,
     };
     await query(
-      "UPDATE contacts SET name = $1, attributes = $2, updated_at = now() WHERE id = $3 AND tenant_id = $4",
+      "UPDATE contacts SET name = $1, attributes = $2 WHERE id = $3 AND tenant_id = $4",
       [updatedName, JSON.stringify(updatedAttributes), contact.id, tenantId]
     );
   }
@@ -677,7 +677,7 @@ export async function sendVisitorMessage(params: {
   }
 
   const messageType = mediaStorageKey ? params.type || "document" : "text";
-  const providerMessageId = `wc_in_${uuidv4()}`;
+  const providerMessageId = `wc_in_${randomUUID()}`;
 
   const { message } = await recordInboundMessage({
     tenantId,

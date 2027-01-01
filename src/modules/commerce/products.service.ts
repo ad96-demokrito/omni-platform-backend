@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne } from "../../db/pool";
 
 export interface Product {
@@ -153,7 +153,7 @@ export async function createProduct(
     metadata?: Record<string, any>;
   }
 ): Promise<Product> {
-  const id = uuidv4();
+  const id = randomUUID();
   const images = JSON.stringify(data.images || []);
   const metadata = JSON.stringify(data.metadata || {});
   const currency = data.currency || "INR";

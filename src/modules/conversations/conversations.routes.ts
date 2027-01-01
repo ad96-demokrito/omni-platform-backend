@@ -26,7 +26,7 @@ import {
   markConversationMessagesStatus,
   sendOutboundMessage,
 } from "../messages/messages.service";
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { deleteMedia, uploadMedia } from "../../db/object-storage";
 import { logger } from "../../utils/logger";
 import { classifyUpload } from "../../utils/media-types";
@@ -262,7 +262,7 @@ conversationsRouter.post(
     const { kind: messageType, contentType } = classifyUpload(file, { requestedKind });
 
     const sanitizedFilename = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const storageKey = `${tenantId}/${conversationId}/${uuidv4()}_${sanitizedFilename}`;
+    const storageKey = `${tenantId}/${conversationId}/${randomUUID()}_${sanitizedFilename}`;
 
     try {
       await uploadMedia({ key: storageKey, body: file.buffer, contentType });

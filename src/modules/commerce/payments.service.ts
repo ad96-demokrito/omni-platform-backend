@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "crypto";
 import { query, queryOne } from "../../db/pool";
 import { getOrder, setOrderPaymentLink, updateOrderStatus } from "./orders.service";
 import { logger } from "../../utils/logger";
@@ -78,7 +78,7 @@ export async function createPaymentTransaction(
     rawResponse?: Record<string, any>;
   }
 ): Promise<PaymentTransaction> {
-  const id = uuidv4();
+  const id = randomUUID();
   const currency = data.currency || "INR";
   const status = data.status || "created";
   const rawResponse = JSON.stringify(data.rawResponse || {});
