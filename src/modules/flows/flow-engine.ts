@@ -1,4 +1,5 @@
 import { interpolate } from "../../utils/interpolate";
+import { describeMissingSetup } from "./flow-template-setups";
 import {
   FlowDefinition,
   FlowNode,
@@ -25,6 +26,8 @@ export interface OutboundFlowMessage {
   filename?: string;
   buttonParams?: TemplateButtonValue[];
   carouselCards?: CarouselCardInput[];
+  /** Why this message cannot be sent. The messages before it still go out. */
+  problem?: string;
   nodeId?: string;
   waitForDelivery?: boolean;
 }
@@ -260,6 +263,7 @@ async function runFlowSteps(
           carouselCards: node.carouselCards
             ? mapCarouselCardTexts(node.carouselCards, (value) => interpolate(value, variables))
             : undefined,
+          problem: node.useTemplateSetup ? describeMissingSetup(node) : undefined,
           nodeId: node.id,
           waitForDelivery: shouldWaitForDelivery,
         });

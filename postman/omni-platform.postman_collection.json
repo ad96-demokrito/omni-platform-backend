@@ -1504,6 +1504,38 @@
           ]
         },
         {
+          "name": "Create Flow That Uses a Template's Values",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/flows",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "flows"
+              ]
+            },
+            "description": "The step has no values of its own: the values saved with the template are read at every send. Publishing answers 400 while the template has no saved values.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Order update\",\n  \"definition\": {\n    \"entryNodeId\": \"t\",\n    \"nodes\": [\n      {\n        \"id\": \"t\",\n        \"type\": \"template\",\n        \"templateName\": \"order_update\",\n        \"language\": \"en\",\n        \"useTemplateSetup\": true\n      }\n    ]\n  }\n}"
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Save Flow Draft (live flow is not changed)",
           "request": {
             "method": "PUT",

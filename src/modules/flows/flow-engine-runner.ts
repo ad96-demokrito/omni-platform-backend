@@ -22,6 +22,8 @@ import {
   OutboundFlowMessage,
   ScheduledResume,
 } from "./flow-engine";
+import { fillTemplateSetups } from "./flow-template-setups";
+import { loadFlowContact, withoutContactValues } from "./flow-variables";
 import { DelayedFlowJobData, scheduleDelayedFlowResume, scheduleHandoffTimeout } from "../jobs/queue.service";
 import { recordCampaignAnswers } from "../campaigns/campaign-answers";
 import { handOffConversation, markConversationNeedsHuman } from "../conversations/conversations.service";
@@ -147,6 +149,7 @@ async function sendFlowMessages(params: {
   const result: FlowSendResult = { runEnded: false };
   for (const msg of messages) {
     if (!(await isFlowRunActive(flowRunId))) return { ...result, runEnded: true };
+    if (msg.problem) throw new ChannelSendError(msg.problem, { outcome: "refused" });
     const sent = await sendOutboundMessage(
       msg.type === "template"
         ? {
@@ -304,34 +307,13 @@ export async function runFlowForConversation(params: {
       return { status: "skipped", reason: "flow_unpublished" };
     }
 
-    // Hydrate contact details & custom attributes from PostgreSQL
-    const contactRow = await queryOne<any>(
-      `SELECT c.id, c.name, c.external_id, c.attributes
-       FROM contacts c
-       JOIN conversations conv ON conv.contact_id = c.id
-       WHERE conv.id = $1`,
-      [conversationId]
-    );
-
-    const contactAttributes = contactRow?.attributes || {};
-    const contactScope = {
-      id: contactRow?.id || "",
-      name: contactRow?.name || "",
-      external_id: contactRow?.external_id || "",
-      phone: contactRow?.external_id || "",
-      email: contactAttributes.email || "",
-      tags: contactAttributes.tags || [],
-      attributes: contactAttributes,
-      ...contactAttributes,
-    };
-
+    // Read at every pass, so messages after a wait use the contact's latest values. What the flow collected itself wins.
+    const contact = await loadFlowContact(tenantId, conversationId);
+    const contactValues = contact?.variables ?? {};
+    const storedVariables = flowRun.variables ?? {};
     const mergedVariables = {
-      name: contactRow?.name || "",
-      phone: contactRow?.external_id || "",
-      email: contactAttributes.email || "",
-      ...contactAttributes,
-      contact: contactScope,
-      ...(flowRun.variables || {}),
+      ...contactValues,
+      ...storedVariables,
       // Which card/button the customer just tapped: usable as {{lastCardIndex}} / {{lastCardButton}}
       // in messages and conditions.
       ...(carouselReply
@@ -343,7 +325,7 @@ export async function runFlowForConversation(params: {
     let sent: FlowSendResult;
     try {
       advance = await advanceFlow(
-        flow.definition,
+        contact ? await fillTemplateSetups(tenantId, contact.channelId, flow.definition) : flow.definition,
         { currentNodeId: flowRun.current_node_id, variables: mergedVariables },
         incomingText,
         resume?.nodeId,
@@ -389,9 +371,10 @@ export async function runFlowForConversation(params: {
           conversationId,
           flowRunId: flowRun.id,
           nextNodeId: advance.nextNodeId,
-          variables: sent.lastProviderMessageId
-            ? { ...advance.variables, _last_wamid: sent.lastProviderMessageId }
-            : advance.variables,
+          variables: {
+            ...withoutContactValues(advance.variables, contactValues, storedVariables),
+            ...(sent.lastProviderMessageId && { _last_wamid: sent.lastProviderMessageId }),
+          },
           status: persistedStatus(advance.status),
           scheduledResume: advance.scheduledResume,
         }));
@@ -413,7 +396,7 @@ export async function runFlowForConversation(params: {
         conversationId,
         request: advance.handoff,
         variables: advance.variables,
-        contactKeys: Object.keys(contactAttributes),
+        contactKeys: contact?.attributeKeys ?? [],
         flowName: flow.name,
       });
     }
@@ -480,13 +463,16 @@ export async function handleDeliveryStatusCallback(params: {
     const flow = await getFlow(tenantId, flowRun.flow_id);
     if (!flow || flow.status !== "published") return;
 
+    const contact = await loadFlowContact(tenantId, conversationId);
+    const contactValues = contact?.variables ?? {};
+    const storedVariables = flowRun.variables ?? {};
     const normalizedStatus = status === "read" ? "delivered" : status;
 
     let advance: AdvanceResult;
     try {
       advance = await resumeFlowOnDeliveryStatus(
-        flow.definition,
-        { currentNodeId: flowRun.current_node_id, variables: flowRun.variables },
+        contact ? await fillTemplateSetups(tenantId, contact.channelId, flow.definition) : flow.definition,
+        { currentNodeId: flowRun.current_node_id, variables: { ...contactValues, ...storedVariables } },
         normalizedStatus,
         { code: errorCode, message: errorMessage }
       );
@@ -519,7 +505,7 @@ export async function handleDeliveryStatusCallback(params: {
           conversationId,
           flowRunId: flowRun.id,
           nextNodeId: advance.nextNodeId,
-          variables: advance.variables,
+          variables: withoutContactValues(advance.variables, contactValues, storedVariables),
           status: persistedStatus(advance.status),
           scheduledResume: advance.scheduledResume,
         }));
@@ -536,7 +522,7 @@ export async function handleDeliveryStatusCallback(params: {
         conversationId,
         request: advance.handoff,
         variables: advance.variables,
-        contactKeys: [],
+        contactKeys: contact?.attributeKeys ?? [],
         flowName: flow.name,
       });
     }

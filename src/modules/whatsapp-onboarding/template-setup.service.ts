@@ -126,14 +126,28 @@ export async function storeTemplateSetup(key: TemplateKey, setup: TemplateMessag
   );
 }
 
-/** The setup with the fields' current defaults filled in, or null when the template has none. */
-export async function resolveTemplateSetup(key: TemplateKey): Promise<TemplateMessage | null> {
-  const row = await queryOne<SetupRow>(
+/** The setups of the given templates with the fields' current defaults filled in; templates without one are left out. */
+export async function resolveTemplateSetups(
+  tenantId: string,
+  wabaId: string,
+  templates: Pick<TemplateKey, "name" | "language">[]
+): Promise<TemplateMessage[]> {
+  const rows = await query<SetupRow>(
     `SELECT name, language, setup FROM template_setups
-     WHERE tenant_id = $1 AND waba_id = $2 AND name = $3 AND language = $4`,
-    [key.tenantId, key.wabaId, key.name, key.language]
+     WHERE tenant_id = $1 AND waba_id = $2
+       AND (name, language) IN (SELECT * FROM unnest($3::text[], $4::text[]))`,
+    [tenantId, wabaId, templates.map((t) => t.name), templates.map((t) => t.language)]
   );
-  return row && applyFieldDefaults(row.setup, await getFieldDefaults(key.tenantId));
+  if (rows.length === 0) return [];
+  const defaults = await getFieldDefaults(tenantId);
+  return rows.map(({ name, language, setup }) => ({ ...applyFieldDefaults(setup, defaults), name, language }));
+}
+
+/** The WhatsApp account of a channel, or undefined when it has none. */
+export async function getWabaId(tenantId: string, channelId: string): Promise<string | undefined> {
+  const channel = await getChannelWithCredentials(tenantId, channelId);
+  if (channel?.type !== "whatsapp") return undefined;
+  return (channel.credentials as { wabaId?: string } | null)?.wabaId || undefined;
 }
 
 /** Adds links to stored files, so a screen can show them. */
@@ -295,9 +309,9 @@ export async function getValuesForConversation(
     [conversationId, tenantId]
   );
   if (!row) throw httpError(404, "Conversation not found");
-  const channel = await getChannelWithCredentials(tenantId, row.channel_id);
-  const wabaId = channel?.type === "whatsapp" ? (channel.credentials as { wabaId?: string } | null)?.wabaId : undefined;
-  const setup = wabaId ? await resolveTemplateSetup({ tenantId, wabaId, ...template }) : null;
+  const wabaId = await getWabaId(tenantId, row.channel_id);
+  const [setup] = wabaId ? await resolveTemplateSetups(tenantId, wabaId, [template]) : [];
+  if (!setup) return null;
   const variables = contactVariables(row);
-  return setup && withMediaLinks(tenantId, mapValues(setup, (value) => interpolate(value, variables)));
+  return withMediaLinks(tenantId, mapValues(setup, (value) => interpolate(value, variables)));
 }

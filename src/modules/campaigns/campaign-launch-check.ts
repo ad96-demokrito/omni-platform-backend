@@ -2,6 +2,7 @@ import { getGraphApiBaseUrl } from "../../config/meta";
 import { logger } from "../../utils/logger";
 import type { Channel } from "../channels/channels.service";
 import { findFirstMessages } from "../flows/flow-first-messages";
+import { describeMissingSetup, nodesWithoutValues } from "../flows/flow-template-setups";
 import type { FlowDefinition } from "../flows/flows.types";
 import { findMissingValue } from "../whatsapp-onboarding/template-values";
 import { listAllTemplates } from "../whatsapp-onboarding/templates.service";
@@ -20,7 +21,7 @@ interface UsedTemplate {
 
 /**
  * The templates a WhatsApp campaign opens with, or why it cannot be sent. Looks only at the campaign itself, never at
- * Meta. Plain-text broadcasts have no template and stay allowed: they reach contacts who wrote in the last 24 hours.
+ * Meta. `flow` holds the values of the templates it follows. Plain-text broadcasts have no template and stay allowed: they reach contacts who wrote in the last 24 hours.
  */
 export function collectTemplates(
   campaign: Pick<Campaign, "type" | "definition">,
@@ -47,6 +48,8 @@ export function collectTemplates(
       };
     }
     if (templates.length === 0) return { problem: "This flow never sends a message." };
+    const [withoutValues] = nodesWithoutValues(flow);
+    if (withoutValues) return { problem: describeMissingSetup(withoutValues) };
     return {
       templates: templates.map((node) => ({
         label: "The flow",

@@ -1,6 +1,7 @@
 import { query, queryOne, withTransaction } from "../../db/pool";
 import { AuditService } from "../audit/audit.service";
 import { isUuid } from "../../utils/http-error";
+import { findSetupProblems } from "./flow-template-setups";
 import { FlowDefinition, validateFlowDefinition } from "./flows.types";
 
 export interface Flow {
@@ -169,7 +170,10 @@ export async function publishFlow(
       return { ok: false, reason: "nothing_to_publish" };
     }
 
-    const errors = validateFlowDefinition(source, { isPublishing: true });
+    const errors = [
+      ...validateFlowDefinition(source, { isPublishing: true }),
+      ...(await findSetupProblems(client, tenantId, source)),
+    ];
     if (errors.length) return { ok: false, reason: "invalid", errors };
 
     const nextVersion = current.version + 1;

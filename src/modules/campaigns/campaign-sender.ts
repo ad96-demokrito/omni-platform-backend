@@ -28,6 +28,7 @@ import { isUuid } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
 import { runFlowForConversation, FlowRunSkipReason } from "../flows/flow-engine-runner";
 import { getFlow } from "../flows/flows.service";
+import { fillTemplateSetups } from "../flows/flow-template-setups";
 import type { FlowDefinition } from "../flows/flows.types";
 import { mapCarouselCardTexts } from "../channels/carousel-send";
 import { mapButtonValues } from "../channels/template-button-values";
@@ -80,7 +81,7 @@ export async function assertCampaignCanSend(
  */
 async function assertCanLaunch(tenantId: string, campaign: Campaign): Promise<void> {
   const { channel, flow } = await assertCampaignCanSend(tenantId, campaign);
-  await assertMessagesSendable(campaign, channel, flow);
+  await assertMessagesSendable(campaign, channel, flow && (await fillTemplateSetups(tenantId, channel.id, flow)));
 }
 
 /**
@@ -92,7 +93,8 @@ export async function describeLaunchProblem(tenantId: string, campaign: Campaign
   const { flowId } = campaign.definition as Partial<FlowCampaignDefinition>;
   const flow = isUuid(flowId) && campaign.type !== "drip" ? await getFlow(tenantId, flowId) : null;
   if (flowId && flow?.status !== "published") return null; // the form already shows drafts as such
-  const collected = collectTemplates(campaign, flow?.definition ?? null);
+  const definition = flow && (await fillTemplateSetups(tenantId, campaign.channel_id, flow.definition));
+  const collected = collectTemplates(campaign, definition);
   return "problem" in collected ? collected.problem : null;
 }
 

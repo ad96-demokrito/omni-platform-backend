@@ -88,6 +88,8 @@ export type TemplateNode = {
   type: "template";
   templateName: string;
   language?: string; // e.g. "en", "en_US" (defaults to "en")
+  /** Use the values saved with the template, read at every send. The values below are then ignored. */
+  useTemplateSetup?: boolean;
   templateParams?: Record<string, string>; // e.g. { "1": "{{userName}}", "2": "Order #123" }
   headerType?: "TEXT" | "IMAGE" | "DOCUMENT" | "VIDEO";
   headerValue?: string; // static URL or {{variable}} or text
@@ -306,6 +308,9 @@ export function validateFlowDefinition(
         break;
       case "template":
         if (!node.templateName) errors.push(`Node "${node.id}" (template) is missing templateName`);
+        if (node.useTemplateSetup !== undefined && typeof node.useTemplateSetup !== "boolean") {
+          errors.push(`Node "${node.id}" (template) useTemplateSetup must be true or false`);
+        }
         try {
           normalizeButtonValues(node.buttonParams);
         } catch (err) {
