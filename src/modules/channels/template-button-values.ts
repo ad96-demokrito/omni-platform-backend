@@ -41,6 +41,16 @@ export const mapButtonValues = (
   fn: (value: string) => string
 ): TemplateButtonValue[] | undefined => values?.map((value) => ({ ...value, param: fn(value.param) }));
 
+/**
+ * The end of a website link as WhatsApp wants it: special characters percent-encoded ("New York" -> "New%20York").
+ * Characters that build a link (/ ? & = #) and parts that are encoded already stay as they are.
+ */
+export const encodeLinkValue = (value: string): string =>
+  // Half of an emoji cannot be encoded
+  encodeURI(value.trim().replace(/[\uD800-\uDFFF]/gu, ""))
+    .replace(/%25([0-9a-f]{2})/gi, "%$1")
+    .replace(/:/g, "%3A");
+
 /** How a button value is called in a message for a person. */
 export const describeButtonValue = ({ index, subType }: Pick<TemplateButtonValue, "index" | "subType">): string =>
   subType === "url" ? `the link of button ${index + 1}` : `the code of button ${index + 1}`;

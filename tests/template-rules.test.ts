@@ -2,6 +2,7 @@ import { createServer } from "http";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { query } from "../src/db/pool";
 import { WhatsAppAdapter } from "../src/modules/channels/adapters/whatsapp.adapter";
+import { encodeLinkValue } from "../src/modules/channels/template-button-values";
 import type { FlowDefinition } from "../src/modules/flows/flows.types";
 import { validateTemplate } from "../src/modules/whatsapp-onboarding/standard-template";
 import { sentTo } from "./support/fakes";
@@ -191,6 +192,41 @@ describe("values of website and copy code buttons", () => {
       { type: "button", sub_type: "url", index: "1", parameters: [{ type: "text", text: "42" }] },
       { type: "button", sub_type: "copy_code", index: "2", parameters: [{ type: "coupon_code", coupon_code: "SAVE20" }] },
     ]);
+  });
+
+  it.each([
+    ["42", "42"],
+    [" New York ", "New%20York"],
+    ["Gonçalves|a:b", "Gon%C3%A7alves%7Ca%3Ab"],
+    ["orders/12?ref=wa&x=1#top", "orders/12?ref=wa&x=1#top"],
+    ["New%20York", "New%20York"],
+    ["100%", "100%25"],
+    ["a\uD83D", "a"],
+  ])("encodes the end of a link: %s", (value, sent) => {
+    expect(encodeLinkValue(value)).toBe(sent);
+  });
+
+  it("encodes links but not copy codes, also in carousel cards", async () => {
+    vi.mocked(WhatsAppAdapter.prototype.send).mockRestore();
+    await new WhatsAppAdapter().send(
+      {
+        toExternalContactId: "910000000000",
+        type: "template",
+        templateName: "order",
+        buttonParams: [
+          { index: 0, subType: "url", param: "New York" },
+          { index: 1, subType: "copy_code", param: "SAVE 20" },
+        ],
+        carouselCards: [
+          { headerType: "IMAGE", headerValue: "https://a.test/1.png", buttons: [{ index: 0, subType: "url", param: "red shoes" }] },
+        ],
+      },
+      { phoneNumberId: "1", accessToken: "test-token" }
+    );
+    const sent = JSON.stringify(posted);
+    expect(sent).toContain('"New%20York"');
+    expect(sent).toContain('"SAVE 20"');
+    expect(sent).toContain('"red%20shoes"');
   });
 
   it("fills them in per contact in a broadcast and in a drip", async () => {

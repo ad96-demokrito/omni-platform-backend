@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { getGraphApiBaseUrl } from "../../../config/meta";
 import { buildCarouselReplyPayload } from "../carousel-reply";
 import { ChannelSendError, networkSendError, outcomeOfHttpStatus } from "../send-error";
+import { encodeLinkValue } from "../template-button-values";
 import {
   ChannelAdapter,
   NormalizedMessage,
@@ -392,7 +393,7 @@ function buildCarouselCard(card: OutboundCarouselCard, cardIndex: number) {
         type: "button",
         sub_type: "url",
         index: String(button.index),
-        parameters: [{ type: "text", text: button.param }],
+        parameters: [{ type: "text", text: encodeLinkValue(button.param) }],
       });
     }
   }
@@ -460,7 +461,7 @@ function buildOutboundBody(message: OutboundMessage) {
         type: "button",
         sub_type: subType,
         index: String(index),
-        parameters: [subType === "url" ? { type: "text", text: param } : { type: "coupon_code", coupon_code: param }],
+        parameters: [subType === "url" ? { type: "text", text: encodeLinkValue(param) } : { type: "coupon_code", coupon_code: param }],
       });
     }
 
