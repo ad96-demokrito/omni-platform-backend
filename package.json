@@ -22,6 +22,8 @@
     "repair:contact-phones:prod": "node dist/scripts/repair-contact-phone-prefix.js",
     "repair:webchat-visitors": "ts-node-dev --transpile-only src/scripts/repair-empty-webchat-visitors.ts",
     "repair:webchat-visitors:prod": "node dist/scripts/repair-empty-webchat-visitors.js",
+    "repair:deleted-chats": "ts-node-dev --transpile-only src/scripts/queue-deleted-chat-leftovers.ts",
+    "repair:deleted-chats:prod": "node dist/scripts/queue-deleted-chat-leftovers.js",
     "check:foreign-recipients": "ts-node-dev --transpile-only src/scripts/find-foreign-campaign-recipients.ts",
     "check:foreign-recipients:prod": "node dist/scripts/find-foreign-campaign-recipients.js",
     "create:super-admin": "ts-node-dev --transpile-only src/scripts/create-super-admin.ts",

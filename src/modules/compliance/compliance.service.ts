@@ -1,10 +1,9 @@
 import { query, queryOne, withTransaction } from "../../db/pool";
-import { deleteMediaFolder } from "../../db/object-storage";
 import { getMongoDb } from "../../db/mongo";
 import { AuditService } from "../audit/audit.service";
 import { httpError } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
-import { removeContactsFromIndex, removeConversationMessagesFromIndex } from "../search/search.service";
+import { deleteChatFiles, eraseChatMessages, removeFromSearch } from "../erasure/erasure.service";
 
 const log = logger.child({ module: "compliance-service" });
 
@@ -21,37 +20,6 @@ export interface ContactDataExportBundle {
   messages: any[];
   deals: any[];
   orders: any[];
-}
-
-const STATUS_EVENT_BATCH = 1000;
-
-/** Files that staff, customers and webchat visitors sent in these chats, also uploads that were never sent. */
-async function deleteChatFiles(tenantId: string, conversationIds: string[]): Promise<number> {
-  let deletedCount = 0;
-  for (const conversationId of conversationIds) {
-    deletedCount += await deleteMediaFolder(`${tenantId}/${conversationId}/`);
-    deletedCount += await deleteMediaFolder(`webchat/${tenantId}/${conversationId}/`);
-  }
-  return deletedCount;
-}
-
-async function removeFromSearch(tenantId: string, contactId: string, conversationIds: string[]): Promise<void> {
-  if (!process.env.ELASTICSEARCH_URL) return; // search is not set up here, so nothing was indexed
-  await removeConversationMessagesFromIndex(tenantId, conversationIds);
-  await removeContactsFromIndex([contactId]);
-}
-
-/** Messages and their delivery status records: a WhatsApp message id contains the phone number. */
-async function deleteChatMessages(tenantId: string, conversationIds: string[]): Promise<number> {
-  if (conversationIds.length === 0) return 0;
-  const mongo = await getMongoDb();
-  const ofTheseChats = { tenantId, conversationId: { $in: conversationIds } };
-  const messages = await mongo.collection("messages").find(ofTheseChats).project<{ id: string }>({ _id: 0, id: 1 }).toArray();
-  for (let start = 0; start < messages.length; start += STATUS_EVENT_BATCH) {
-    const messageIds = messages.slice(start, start + STATUS_EVENT_BATCH).map((message) => message.id);
-    await mongo.collection("message_status_events").deleteMany({ tenantId, messageId: { $in: messageIds } });
-  }
-  return (await mongo.collection("messages").deleteMany(ofTheseChats)).deletedCount;
 }
 
 export class ComplianceService {
@@ -187,9 +155,9 @@ export class ComplianceService {
     let deletedMessagesCount = 0;
     let deletedFilesCount = 0;
     try {
-      deletedFilesCount = await deleteChatFiles(params.tenantId, convIds);
-      await removeFromSearch(params.tenantId, params.contactId, convIds);
-      deletedMessagesCount = await deleteChatMessages(params.tenantId, convIds);
+      for (const convId of convIds) deletedFilesCount += await deleteChatFiles(params.tenantId, convId);
+      await removeFromSearch(params.tenantId, { conversationIds: convIds, contactIds: [params.contactId] });
+      deletedMessagesCount = await eraseChatMessages(params.tenantId, convIds);
     } catch (err) {
       log.error("GDPR erasure stopped; it can be repeated", { tenantId: params.tenantId, contactId: params.contactId }, err);
       throw httpError(
@@ -199,14 +167,13 @@ export class ComplianceService {
       );
     }
 
-    // 3. Postgres, all or nothing. AI logs and webhook logs hold the texts of these chats.
+    // 3. Postgres, all or nothing. Deleting the conversations also empties their AI logs (trigger, migration 036) and
+    // queues a second clean-up for messages that arrive in this moment.
     await withTransaction(async (client) => {
       const byContact = [params.tenantId, contact.id];
-      const byConversations = [params.tenantId, convIds];
-      await client.query("DELETE FROM ai_logs WHERE tenant_id = $1 AND conversation_id = ANY($2::uuid[])", byConversations);
       await client.query(
         "DELETE FROM webhook_delivery_logs WHERE tenant_id = $1 AND payload->>'conversation_id' = ANY($2::text[])",
-        byConversations
+        [params.tenantId, convIds]
       );
       // Entries of earlier versions named the contact; the contact's id stays as proof of what was done.
       await client.query(

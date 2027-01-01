@@ -1,5 +1,5 @@
 import { query, queryOne } from "../../db/pool";
-import { indexContact, removeContactsFromIndex } from "../search/search.service";
+import { indexContact } from "../search/search.service";
 import { logger } from "../../utils/logger";
 import { assertWithinLimit, recordUsage } from "../billing/plan-limits.service";
 import * as XLSX from "xlsx";
@@ -16,12 +16,6 @@ function syncContactIndex(contact: Pick<Contact, "id" | "tenant_id" | "name" | "
     externalId: contact.external_id,
   }).catch((err) => {
     log.warn("Elasticsearch contact indexing failed (non-fatal)", { contactId: contact.id }, err);
-  });
-}
-
-function removeContactsFromSearch(contactIds: string[]): void {
-  removeContactsFromIndex(contactIds).catch((err) => {
-    log.warn("Elasticsearch contact removal failed (non-fatal)", { count: contactIds.length }, err);
   });
 }
 
@@ -365,13 +359,12 @@ export async function updateContact(
   return updated;
 }
 
-/** Delete a contact */
+/** Delete a contact. Messages, files and search entries follow within minutes (modules/erasure). */
 export async function deleteContact(tenantId: string, contactId: string): Promise<boolean> {
   const result = await query(
     "DELETE FROM contacts WHERE id = $1 AND tenant_id = $2 RETURNING id",
     [contactId, tenantId]
   );
-  if (result.length > 0) removeContactsFromSearch([contactId]);
   return result.length > 0;
 }
 
@@ -397,7 +390,6 @@ export async function deleteContactsBulk(
       "DELETE FROM contacts WHERE id = ANY($1::uuid[]) AND tenant_id = $2 RETURNING id",
       [contactIds, tenantId]
     );
-    removeContactsFromSearch(res.map((row) => row.id));
     return { deletedCount: res.length };
   }
 
@@ -438,7 +430,6 @@ export async function deleteContactsBulk(
 
     const sql = `DELETE FROM contacts WHERE ${conditions.join(" AND ")} RETURNING id`;
     const res = await query<{ id: string }>(sql, queryParams);
-    removeContactsFromSearch(res.map((row) => row.id));
     return { deletedCount: res.length };
   }
 

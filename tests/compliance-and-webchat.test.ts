@@ -1,9 +1,7 @@
 import { randomUUID } from "crypto";
-import { createServer } from "http";
-import type { AddressInfo } from "net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as mongoModule from "../src/db/mongo";
-import { deleteMediaFolder, uploadMedia } from "../src/db/object-storage";
+import { deleteMediaFolder } from "../src/db/object-storage";
 import { query, queryOne } from "../src/db/pool";
 import * as searchModule from "../src/modules/search/search.service";
 import {
@@ -13,100 +11,26 @@ import {
   startApi,
   tokenFor,
   type TestApi,
-  type TestContact,
-  type Workspace,
 } from "./support/fixtures";
-
-/** Stand-in for the file store: two keys per list page, so that paging is used. */
-const files = new Set<string>();
-let isStoreDown = false;
-const LIST_PAGE = 2;
-const store = createServer((req, res) => {
-  const url = new URL(req.url!, "http://store");
-  const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
-  req.resume().on("end", () => {
-    if (isStoreDown) return res.writeHead(403).end("<Error><Code>AccessDenied</Code></Error>");
-    if (req.method === "PUT") files.add(key);
-    if (req.method === "DELETE") files.delete(key);
-    if (req.method !== "GET") return res.writeHead(200).end();
-    const after = url.searchParams.get("continuation-token") ?? "";
-    const found = [...files].sort().filter((file) => file.startsWith(url.searchParams.get("prefix")!) && file > after);
-    const page = found.slice(0, LIST_PAGE);
-    const next = found.length > LIST_PAGE ? `<NextContinuationToken>${page[page.length - 1]}</NextContinuationToken>` : "";
-    res.writeHead(200, { "Content-Type": "application/xml" });
-    res.end(
-      `<ListBucketResult><IsTruncated>${next !== ""}</IsTruncated>${next}` +
-        page.map((file) => `<Contents><Key>${file}</Key></Contents>`).join("") +
-        "</ListBucketResult>"
-    );
-  });
-});
-
-/** Stand-in for the search server. */
-const searchCalls: Array<{ path: string; body: string }> = [];
-const searchServer = createServer((req, res) => {
-  let body = "";
-  req.on("data", (part) => (body += part)).on("end", () => {
-    searchCalls.push({ path: req.url!, body });
-    res.writeHead(200, { "Content-Type": "application/json", "X-Elastic-Product": "Elasticsearch" }).end('{"deleted":1}');
-  });
-});
+import { createCustomer, logWebhook, messageCount } from "./support/customer";
+import { files, putFile, refuseFiles, searchCalls, startStores, stopStores } from "./support/stores";
 
 let api: TestApi;
 beforeAll(async () => {
-  for (const server of [store, searchServer]) await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const address = (server: typeof store) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  process.env.MEDIA_S3_ENDPOINT = address(store);
-  process.env.MEDIA_S3_ACCESS_KEY = "test";
-  process.env.MEDIA_S3_SECRET_KEY = "test";
-  process.env.ELASTICSEARCH_URL = address(searchServer);
+  await startStores();
   api = await startApi();
 });
 afterAll(async () => {
   await api.close();
-  for (const server of [store, searchServer]) {
-    server.closeAllConnections();
-    server.close();
-  }
+  stopStores();
 });
 
-const putFile = (key: string) => uploadMedia({ key, body: Buffer.from("x"), contentType: "image/png" });
-
-interface Customer {
-  workspace: Workspace;
-  contact: TestContact;
-  conversationId: string;
-}
-
-/** A contact with one message, one deal, one order and one AI log. */
-async function createCustomer(): Promise<Customer> {
-  const workspace = await createWorkspace();
-  const contact = await createContact(workspace);
-  await api.inbound(workspace, contact, { type: "text", text: { body: "My address is Main Street 1" } });
-  const find = () => queryOne<{ id: string }>("SELECT id FROM conversations WHERE contact_id = $1", [contact.id]);
-  await vi.waitFor(async () => {
-    const found = await find();
-    expect(found && (await messageCount(found.id))).toBe(1);
-  });
-  const conversationId = (await find())!.id;
-  await query("INSERT INTO deals (tenant_id, contact_id, title, value) VALUES ($1, $2, 'Sofa', 100)", [workspace.tenantId, contact.id]);
-  await query(
-    `INSERT INTO orders (id, tenant_id, contact_id, order_number, status, currency, total_amount, items, payment_status, shipping_address)
-     VALUES ($1, $2, $3, $4, 'pending', 'INR', 50, '[]', 'pending', '{"city":"Pune"}')`,
-    [randomUUID(), workspace.tenantId, contact.id, `T-${randomUUID()}`]
-  );
-  await query("INSERT INTO ai_logs (tenant_id, conversation_id, feature, prompt) VALUES ($1, $2, 'rag_query', 'My address')", [workspace.tenantId, conversationId]);
-  return { workspace, contact, conversationId };
-}
-
-const messageCount = async (conversationId: string) =>
-  (await mongoModule.getMongoDb()).collection("messages").countDocuments({ conversationId });
 const send = (path: "export" | "purge", auth: string, contactId: unknown) =>
   api.request("POST", `/api/compliance/${path}`, { auth, body: { contactId } });
 
 describe("exporting a contact's data", () => {
   it("contains everything we hold about the contact", async () => {
-    const { workspace, contact } = await createCustomer();
+    const { workspace, contact } = await createCustomer(api);
     const { status, body } = await send("export", workspace.auth, contact.id);
     expect(status).toBe(200);
     expect(body.contact).toMatchObject({ id: contact.id, external_id: contact.phone });
@@ -124,7 +48,7 @@ describe("exporting a contact's data", () => {
   });
 
   it("fails instead of leaving the messages out", async () => {
-    const { workspace, contact } = await createCustomer();
+    const { workspace, contact } = await createCustomer(api);
     const spy = vi.spyOn(mongoModule, "getMongoDb").mockRejectedValue(new Error("down"));
     const { status } = await send("export", workspace.auth, contact.id);
     spy.mockRestore();
@@ -133,19 +57,19 @@ describe("exporting a contact's data", () => {
 });
 
 describe("erasing a contact", () => {
-  it("removes the messages, deals, orders and AI logs", async () => {
-    const { workspace, contact, conversationId } = await createCustomer();
+  it("removes the messages, deals and orders", async () => {
+    const { workspace, contact, conversationId } = await createCustomer(api);
     const { status, body } = await send("purge", workspace.auth, contact.id);
     expect(status).toBe(200);
     expect(body.deletedItemsCount).toEqual({ conversations: 1, messages: 1, files: 0 });
     expect(await messageCount(conversationId)).toBe(0);
-    for (const table of ["contacts", "conversations", "deals", "orders", "ai_logs"]) {
+    for (const table of ["contacts", "conversations", "deals", "orders"]) {
       expect(await query(`SELECT 1 FROM ${table} WHERE tenant_id = $1`, [workspace.tenantId]), table).toHaveLength(0);
     }
   });
 
   it("removes nothing when the messages cannot be removed, so it can be repeated", async () => {
-    const { workspace, contact, conversationId } = await createCustomer();
+    const { workspace, contact, conversationId } = await createCustomer(api);
     const spy = vi.spyOn(mongoModule, "getMongoDb").mockRejectedValue(new Error("down"));
     const { status } = await send("purge", workspace.auth, contact.id);
     spy.mockRestore();
@@ -158,7 +82,7 @@ describe("erasing a contact", () => {
 
 describe("copies of an erased contact's data", () => {
   it("removes the files of its chats, and no others", async () => {
-    const { workspace, conversationId } = await createCustomer();
+    const { workspace, conversationId } = await createCustomer(api);
     const contact = (await queryOne<{ contact_id: string }>("SELECT contact_id FROM conversations WHERE id = $1", [conversationId]))!;
     const { tenantId } = workspace;
     const own = ["1.jpg", "2.pdf", "3.ogg", "4 x+y.png", "5.png"].map((name) => `${tenantId}/${conversationId}/${name}`);
@@ -182,23 +106,14 @@ describe("copies of an erased contact's data", () => {
   });
 
   it("removes delivery records, webhook logs and the name in old audit entries, and no others", async () => {
-    const { workspace, contact, conversationId } = await createCustomer();
+    const { workspace, contact, conversationId } = await createCustomer(api);
     const { tenantId } = workspace;
     const db = await mongoModule.getMongoDb();
     const message = await db.collection("messages").findOne({ conversationId });
     const event = (messageId: string) => ({ id: randomUUID(), tenantId, messageId, providerMessageId: `wamid.${randomUUID()}`, status: "read" });
     await db.collection("message_status_events").insertMany([event(message!.id), event("another-message")]);
-    const [hook] = await query<{ id: string }>(
-      "INSERT INTO webhook_subscriptions (tenant_id, name, url, secret, events) VALUES ($1, 'CRM', 'https://example.test', 's', '[]') RETURNING id",
-      [tenantId]
-    );
     const otherChat = randomUUID();
-    for (const id of [conversationId, otherChat]) {
-      await query(
-        "INSERT INTO webhook_delivery_logs (tenant_id, subscription_id, event, payload) VALUES ($1, $2, 'message.received', $3)",
-        [tenantId, hook.id, JSON.stringify({ conversation_id: id, text: "My address" })]
-      );
-    }
+    for (const id of [conversationId, otherChat]) await logWebhook(tenantId, id);
     await query(
       `INSERT INTO audit_logs (tenant_id, action, resource_type, resource_id, details)
        VALUES ($1, 'compliance.export', 'contact', $2, $3)`,
@@ -217,10 +132,10 @@ describe("copies of an erased contact's data", () => {
   });
 
   it("keeps the contact when its files or search entries cannot be removed, and can be repeated", async () => {
-    const { workspace, contact, conversationId } = await createCustomer();
-    isStoreDown = true;
+    const { workspace, contact, conversationId } = await createCustomer(api);
+    refuseFiles(() => true);
     const withoutStore = await send("purge", workspace.auth, contact.id);
-    isStoreDown = false;
+    refuseFiles(() => false);
     vi.mocked(searchModule.removeConversationMessagesFromIndex).mockRejectedValueOnce(new Error("down"));
     const withoutSearch = await send("purge", workspace.auth, contact.id);
     for (const { status, body } of [withoutStore, withoutSearch]) {
@@ -246,7 +161,7 @@ describe("copies of an erased contact's data", () => {
 
 describe("who may export and erase", () => {
   it.each(["export", "purge"] as const)("%s: own workspace and the right role only", async (path) => {
-    const { workspace, contact } = await createCustomer();
+    const { workspace, contact } = await createCustomer(api);
     const other = await createWorkspace();
     const agent = tokenFor(workspace.tenantId, await createUser(workspace.tenantId, "agent"), "agent");
     expect((await send(path, other.auth, contact.id)).status).toBe(404);

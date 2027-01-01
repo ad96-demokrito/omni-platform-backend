@@ -21,6 +21,7 @@ import { dealsRouter } from "./modules/deals/deals.routes";
 import { campaignsRouter } from "./modules/campaigns/campaigns.routes";
 import { linksRouter } from "./modules/links/links.routes";
 import { sendCampaignBatch, sweepCampaigns } from "./modules/campaigns/campaign-worker";
+import { processErasureQueue } from "./modules/erasure/erasure.service";
 import {
   initDripSchedulerStatus,
   recordSweepError,
@@ -268,6 +269,25 @@ setInterval(async () => {
     campaignSweepRunning = false;
   }
 }, CAMPAIGN_SWEEP_INTERVAL_MS);
+
+/**
+ * Messages, files and search entries of deleted contacts and chats (plan/043). The queue is in Postgres, so several
+ * processes can work on it and nothing is lost in a restart or an outage.
+ */
+const ERASURE_INTERVAL_MS = 30_000;
+const erasureLog = logger.child({ module: "erasure" });
+let erasureRunning = false;
+setInterval(async () => {
+  if (erasureRunning) return;
+  erasureRunning = true;
+  try {
+    await processErasureQueue();
+  } catch (err) {
+    erasureLog.error("erasure pass failed", err);
+  } finally {
+    erasureRunning = false;
+  }
+}, ERASURE_INTERVAL_MS);
 
 /**
  * Invoice emails that failed (or never finished) are tried again every hour, a few times each (plan/018).

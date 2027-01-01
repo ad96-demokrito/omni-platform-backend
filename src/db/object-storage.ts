@@ -171,3 +171,18 @@ export async function deleteMediaFolder(folder: string): Promise<number> {
   } while (continuationToken);
   return deletedCount;
 }
+
+/** Names of the folders directly inside a folder. */
+export async function listMediaFolders(parent: string): Promise<string[]> {
+  const s3 = getS3Client();
+  const names: string[] = [];
+  let continuationToken: string | undefined;
+  do {
+    const page = await s3.send(
+      new ListObjectsV2Command({ Bucket: BUCKET, Prefix: parent, Delimiter: "/", ContinuationToken: continuationToken })
+    );
+    for (const { Prefix } of page.CommonPrefixes ?? []) if (Prefix) names.push(Prefix.slice(parent.length, -1));
+    continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return names;
+}
