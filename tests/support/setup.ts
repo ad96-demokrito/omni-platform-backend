@@ -28,6 +28,9 @@ vi.mock("../../src/modules/jobs/queue.service", async () => {
   };
 });
 
+// Without a parent module, as here, pdf-parse runs a demo on import and looks for its own sample file.
+vi.mock("pdf-parse", () => ({ default: vi.fn(async () => ({ text: "" })) }));
+
 // No test may reach a real provider: only calls to this machine are allowed.
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {

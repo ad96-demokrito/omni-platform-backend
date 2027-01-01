@@ -1,4 +1,4 @@
-export type AIProviderType = "auto" | "anthropic" | "openai" | "fallback";
+export type AIProviderType = "auto" | "anthropic" | "openai" | "offline";
 
 export type KnowledgeSourceType = "text" | "faq" | "markdown" | "url" | "pdf";
 export type KnowledgeDocumentStatus = "pending" | "indexing" | "indexed" | "failed";

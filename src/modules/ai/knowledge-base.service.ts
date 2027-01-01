@@ -7,6 +7,7 @@ import {
 } from "./ai.types";
 import { chunkText, generateEmbedding, cosineSimilarity } from "./embeddings.service";
 import { logger } from "../../utils/logger";
+import { modelFor, withCurrentModel } from "./ai-models";
 
 const log = logger.child({ module: "knowledge-base-service" });
 
@@ -28,7 +29,7 @@ export class KnowledgeBaseService {
        ORDER BY kb.created_at DESC`,
       [tenantId]
     );
-    return rows;
+    return rows.map(withCurrentModel);
   }
 
   /**
@@ -47,7 +48,7 @@ export class KnowledgeBaseService {
        GROUP BY kb.id`,
       [id, tenantId]
     );
-    return row;
+    return row && withCurrentModel(row);
   }
 
   /**
@@ -77,14 +78,14 @@ export class KnowledgeBaseService {
         data.description?.trim() || null,
         data.system_prompt?.trim() || "You are a helpful customer support AI assistant. Ground your answers strictly on the provided knowledge base context.",
         data.provider || "auto",
-        data.model || "claude-3-haiku-20240307",
+        data.model || modelFor(data.provider === "openai" ? "openai" : "anthropic"),
         data.temperature ?? 0.2,
         data.is_active !== undefined ? data.is_active : true,
         JSON.stringify(data.metadata || {}),
       ]
     );
     if (!row) throw new Error("Failed to create knowledge base");
-    return { ...row, document_count: 0, chunk_count: 0 };
+    return { ...withCurrentModel(row), document_count: 0, chunk_count: 0 };
   }
 
   /**

@@ -8,10 +8,46 @@ import {
   IntentClassificationResult,
 } from "./ai.types";
 import { AIProvider, ChatMessage } from "./ai.provider";
+import { httpError } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
 import { assertAiAllowed } from "../billing/plan-limits.service";
 
 const log = logger.child({ module: "copilot-service" });
+
+const INTENTS = ["sales_inquiry", "support_issue", "order_status", "complaint", "general_faq"] as const;
+const SENTIMENTS = ["positive", "neutral", "negative", "urgent"] as const;
+
+const isText = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+const isIntent = (value: unknown): value is (typeof INTENTS)[number] => oneOf(INTENTS, value) !== undefined;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const optionalText = (value: unknown): string | undefined => (isText(value) ? value : undefined);
+const toScore = (value: unknown): number => (typeof value === "number" ? Math.min(1, Math.max(0, value)) : 0);
+
+function oneOf<T extends string>(allowed: readonly T[], value: unknown): T | undefined {
+  return allowed.find((item) => item === value);
+}
+
+const unusableAnswer = (): Error =>
+  httpError(503, "AI gave an answer that cannot be used. Please try again.", { expose: true, code: "AI_UNAVAILABLE" });
+
+/** Reads the JSON object in an answer, also when the model wrote text or a code fence around it. */
+function parseJsonAnswer(text: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? "");
+    if (isRecord(parsed)) return parsed;
+  } catch {
+    // Reported below, like an answer without JSON.
+  }
+  throw unusableAnswer();
+}
+
+/** A field the answer is useless without: never replaced by an invented value. */
+function requireField<T>(answer: Record<string, unknown>, key: string, isValid: (value: unknown) => value is T): T {
+  const value = answer[key];
+  if (!isValid(value)) throw unusableAnswer();
+  return value;
+}
 
 export class CopilotService {
   /**
@@ -22,11 +58,12 @@ export class CopilotService {
     conversationId: string,
     customContext?: string
   ): Promise<CopilotSuggestResult> {
-    await assertAiAllowed(tenantId);
-    const startTime = Date.now();
-
     // 1. Fetch recent messages
     const recentMessages = await listMessages(tenantId, conversationId, { limit: 6 });
+    if (recentMessages.length === 0) return { suggestions: [] };
+
+    await assertAiAllowed(tenantId);
+    const startTime = Date.now();
     const formattedHistory = recentMessages
       .map((m) => {
         const sender = m.direction === "inbound" ? "Customer" : "Agent";
@@ -54,7 +91,7 @@ Output MUST be a JSON object with this exact structure:
   "contextSummary": "One sentence summary of the current issue"
 }`;
 
-    const userPrompt = `Conversation History:\n${formattedHistory || "Customer: Hello, I have a question about my account."}\n\n${
+    const userPrompt = `Conversation History:\n${formattedHistory}\n\n${
       customContext ? `Additional Context: ${customContext}` : ""
     }\n\nGenerate 3 smart reply suggestions.`;
 
@@ -63,84 +100,35 @@ Output MUST be a JSON object with this exact structure:
       { role: "user", content: userPrompt },
     ];
 
-    try {
-      const completion = await AIProvider.complete(messages, {
-        temperature: 0.3,
-        jsonMode: true,
-        systemPrompt,
-      });
+    const completion = await AIProvider.complete(messages, {
+      temperature: 0.3,
+      jsonMode: true,
+      systemPrompt,
+    });
 
-      let parsed: any;
-      try {
-        parsed = JSON.parse(completion.text);
-      } catch {
-        const jsonMatch = completion.text.match(/\{[\s\S]*\}/);
-        parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
-      }
+    const parsed = parseJsonAnswer(completion.text);
+    const result: CopilotSuggestResult = {
+      suggestions: requireField(parsed, "suggestions", Array.isArray),
+      contextSummary: optionalText(parsed.contextSummary),
+    };
 
-      const result: CopilotSuggestResult = {
-        suggestions: parsed?.suggestions && Array.isArray(parsed.suggestions)
-          ? parsed.suggestions
-          : [
-              {
-                title: "Acknowledge Query",
-                text: "Thank you for getting in touch! We are looking into this for you right now.",
-                category: "greeting",
-                confidence: 0.9,
-              },
-              {
-                title: "Provide Assistance",
-                text: "I'd be happy to help with that. Could you please provide a few more details?",
-                category: "clarification",
-                confidence: 0.85,
-              },
-              {
-                title: "Next Steps",
-                text: "We have updated your record. Please let us know if there is anything else you need!",
-                category: "resolution",
-                confidence: 0.88,
-              },
-            ],
-        contextSummary: parsed?.contextSummary || "Customer conversation active",
-      };
+    // Telemetry log
+    await query(
+      `INSERT INTO ai_logs (tenant_id, conversation_id, feature, prompt, response, latency_ms, tokens_used, model)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        tenantId,
+        conversationId,
+        "copilot_suggest",
+        userPrompt,
+        JSON.stringify(result),
+        Date.now() - startTime,
+        completion.tokensUsed,
+        completion.model,
+      ]
+    ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
 
-      // Telemetry log
-      await query(
-        `INSERT INTO ai_logs (tenant_id, conversation_id, feature, prompt, response, latency_ms, tokens_used, model)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
-          tenantId,
-          conversationId,
-          "copilot_suggest",
-          userPrompt,
-          JSON.stringify(result),
-          Date.now() - startTime,
-          completion.tokensUsed,
-          completion.model,
-        ]
-      ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
-
-      return result;
-    } catch (err: any) {
-      log.error("Failed to generate copilot reply suggestions", err);
-      return {
-        suggestions: [
-          {
-            title: "Quick Acknowledge",
-            text: "Thank you for reaching out! Let me check this for you right away.",
-            category: "greeting",
-            confidence: 0.9,
-          },
-          {
-            title: "Request Details",
-            text: "Could you please share your order number or reference ID?",
-            category: "clarification",
-            confidence: 0.85,
-          },
-        ],
-        contextSummary: "Active support conversation",
-      };
-    }
+    return result;
   }
 
   /**
@@ -150,11 +138,12 @@ Output MUST be a JSON object with this exact structure:
     tenantId: string,
     conversationId: string
   ): Promise<CopilotSummarizeResult> {
-    await assertAiAllowed(tenantId);
-    const startTime = Date.now();
-
     // 1. Fetch conversation history
     const recentMessages = await listMessages(tenantId, conversationId, { limit: 20 });
+    if (recentMessages.length === 0) throw httpError(400, "This conversation has no messages yet");
+
+    await assertAiAllowed(tenantId);
+    const startTime = Date.now();
 
     const formattedHistory = recentMessages
       .map((m) => {
@@ -175,71 +164,48 @@ Output MUST be a JSON object with this exact structure:
   "language": "English"
 }`;
 
-    const userPrompt = `Conversation:\n${formattedHistory || "Customer: Hello, I have an inquiry about my recent order."}\n\nGenerate structured summary.`;
+    const userPrompt = `Conversation:\n${formattedHistory}\n\nGenerate structured summary.`;
 
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ];
 
-    try {
-      const completion = await AIProvider.complete(messages, {
-        temperature: 0.2,
-        jsonMode: true,
-        systemPrompt,
-      });
+    const completion = await AIProvider.complete(messages, {
+      temperature: 0.2,
+      jsonMode: true,
+      systemPrompt,
+    });
 
-      let parsed: any;
-      try {
-        parsed = JSON.parse(completion.text);
-      } catch {
-        const jsonMatch = completion.text.match(/\{[\s\S]*\}/);
-        parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
-      }
+    const parsed = parseJsonAnswer(completion.text);
+    const result: CopilotSummarizeResult = {
+      summary: requireField(parsed, "summary", isText),
+      keyPoints: Array.isArray(parsed.keyPoints) ? parsed.keyPoints.filter(isText) : [],
+      sentiment: oneOf(SENTIMENTS, parsed.sentiment) ?? "neutral",
+      intent: requireField(parsed, "intent", isIntent),
+      suggestedAction: optionalText(parsed.suggestedAction) ?? "",
+      language: optionalText(parsed.language) ?? "",
+    };
 
-      const result: CopilotSummarizeResult = {
-        summary: parsed?.summary || "Customer reached out with a query regarding their account. Agent engaged and provided guidance.",
-        keyPoints: parsed?.keyPoints || [
-          "Customer initiated contact",
-          "Discussed requirements",
-          "Pending confirmation from customer"
-        ],
-        sentiment: parsed?.sentiment || "neutral",
-        intent: parsed?.intent || "general_faq",
-        suggestedAction: parsed?.suggestedAction || "Follow up if customer does not reply within 24 hours",
-        language: parsed?.language || "English",
-      };
+    // Telemetry log
+    await query(
+      `INSERT INTO ai_logs (tenant_id, conversation_id, feature, prompt, response, latency_ms, tokens_used, model, sentiment, intent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        tenantId,
+        conversationId,
+        "copilot_summarize",
+        userPrompt,
+        JSON.stringify(result),
+        Date.now() - startTime,
+        completion.tokensUsed,
+        completion.model,
+        result.sentiment,
+        result.intent,
+      ]
+    ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
 
-      // Telemetry log
-      await query(
-        `INSERT INTO ai_logs (tenant_id, conversation_id, feature, prompt, response, latency_ms, tokens_used, model, sentiment, intent)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [
-          tenantId,
-          conversationId,
-          "copilot_summarize",
-          userPrompt,
-          JSON.stringify(result),
-          Date.now() - startTime,
-          completion.tokensUsed,
-          completion.model,
-          result.sentiment,
-          result.intent,
-        ]
-      ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
-
-      return result;
-    } catch (err: any) {
-      log.error("Failed to summarize conversation", err);
-      return {
-        summary: "Customer reached out to support. Agent provided initial responses.",
-        keyPoints: ["Inquiry received", "Agent replied with details"],
-        sentiment: "neutral",
-        intent: "general_faq",
-        suggestedAction: "Monitor for customer response",
-        language: "English",
-      };
-    }
+    return result;
   }
 
   /**
@@ -350,56 +316,38 @@ Output MUST be a JSON object with this exact structure:
       { role: "user", content: text },
     ];
 
-    try {
-      const completion = await AIProvider.complete(messages, {
-        temperature: 0.1,
-        jsonMode: true,
-        systemPrompt,
-      });
+    const completion = await AIProvider.complete(messages, {
+      temperature: 0.1,
+      jsonMode: true,
+      systemPrompt,
+    });
 
-      let parsed: any;
-      try {
-        parsed = JSON.parse(completion.text);
-      } catch {
-        const jsonMatch = completion.text.match(/\{[\s\S]*\}/);
-        parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
-      }
+    const parsed = parseJsonAnswer(completion.text);
+    const result: IntentClassificationResult = {
+      intent: requireField(parsed, "intent", isIntent),
+      confidence: toScore(parsed.confidence),
+      sentiment: oneOf(SENTIMENTS, parsed.sentiment) ?? "neutral",
+      urgencyScore: toScore(parsed.urgencyScore),
+      entities: isRecord(parsed.entities) ? parsed.entities : {},
+    };
 
-      const result: IntentClassificationResult = {
-        intent: parsed?.intent || "general_faq",
-        confidence: parsed?.confidence || 0.85,
-        sentiment: parsed?.sentiment || "neutral",
-        urgencyScore: parsed?.urgencyScore || 0.2,
-        entities: parsed?.entities || {},
-      };
+    // Telemetry log
+    await query(
+      `INSERT INTO ai_logs (tenant_id, feature, prompt, response, latency_ms, tokens_used, model, sentiment, intent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        tenantId,
+        "intent_classification",
+        text,
+        JSON.stringify(result),
+        Date.now() - startTime,
+        completion.tokensUsed,
+        completion.model,
+        result.sentiment,
+        result.intent,
+      ]
+    ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
 
-      // Telemetry log
-      await query(
-        `INSERT INTO ai_logs (tenant_id, feature, prompt, response, latency_ms, tokens_used, model, sentiment, intent)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [
-          tenantId,
-          "intent_classification",
-          text,
-          JSON.stringify(result),
-          Date.now() - startTime,
-          completion.tokensUsed,
-          completion.model,
-          result.sentiment,
-          result.intent,
-        ]
-      ).catch((err) => log.warn("Failed to record AI log", { error: err.message }));
-
-      return result;
-    } catch (err: any) {
-      log.error("Failed to classify intent & sentiment", err);
-      return {
-        intent: "general_faq",
-        confidence: 0.7,
-        sentiment: "neutral",
-        urgencyScore: 0.2,
-        entities: {},
-      };
-    }
+    return result;
   }
 }

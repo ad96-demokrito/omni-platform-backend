@@ -5,6 +5,9 @@ import { requireFeature } from "../billing/plan-limits.service";
 import { asyncHandler } from "../../middleware/async-handler";
 import { KnowledgeBaseService } from "./knowledge-base.service";
 import { MAX_DOCUMENT_UPLOAD_BYTES, extractDocumentText } from "./document-extract";
+import { parseProvider } from "./ai-models";
+import { AIProviderType } from "./ai.types";
+import { httpError } from "../../utils/http-error";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -42,6 +45,19 @@ knowledgeBaseRouter.get(
   })
 );
 
+function readProvider(value: unknown): AIProviderType | undefined {
+  if (value === undefined) return undefined;
+  const provider = parseProvider(value);
+  if (!provider) throw httpError(400, "provider must be auto, anthropic or openai");
+  return provider;
+}
+
+function readModel(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^[a-z0-9.-]{1,100}$/.test(value)) throw httpError(400, "model is not valid");
+  return value;
+}
+
 // POST /api/knowledge-bases - Create new knowledge base
 knowledgeBaseRouter.post(
   "/",
@@ -58,8 +74,8 @@ knowledgeBaseRouter.post(
       name,
       description,
       system_prompt,
-      provider,
-      model,
+      provider: readProvider(provider),
+      model: readModel(model),
       temperature,
       is_active,
       metadata,
@@ -88,7 +104,11 @@ knowledgeBaseRouter.patch(
   canWorkKnowledgeBases,
   asyncHandler(async (req: AuthedRequest, res) => {
     const tenantId = req.auth!.tenantId;
-    const kb = await KnowledgeBaseService.updateKnowledgeBase(tenantId, req.params.id, req.body);
+    const kb = await KnowledgeBaseService.updateKnowledgeBase(tenantId, req.params.id, {
+      ...req.body,
+      provider: readProvider(req.body?.provider),
+      model: readModel(req.body?.model),
+    });
     if (!kb) {
       return res.status(404).json({ error: "Knowledge base not found" });
     }

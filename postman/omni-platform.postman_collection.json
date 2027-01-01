@@ -6353,6 +6353,140 @@
           ]
         }
       ]
+    },
+    {
+      "name": "AI (knowledge bases and Inbox helpers)",
+      "item": [
+        {
+          "name": "Create Knowledge Base",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "provider: anthropic (Claude Haiku 5.5), openai (GPT-4o mini) or auto. Another value gives 400; a viewer gets 403.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Help\",\n  \"provider\": \"anthropic\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/knowledge-bases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "knowledge-bases"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Ask Knowledge Base",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "A paid call. 503 with code AI_NOT_CONFIGURED (no key) or AI_UNAVAILABLE (the provider failed); never an invented answer.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"knowledgeBaseId\": \"KNOWLEDGE_BASE_ID\",\n  \"query\": \"How long is delivery?\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ai/rag/query",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ai",
+                "rag",
+                "query"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Suggest Replies",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "A paid call, except for a chat without messages (empty list). Same 503 codes.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"conversationId\": \"CONVERSATION_ID\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ai/copilot/suggest",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ai",
+                "copilot",
+                "suggest"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Classify Message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "A paid call. Same 503 codes.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"Where is my order?\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/ai/classify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "ai",
+                "classify"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

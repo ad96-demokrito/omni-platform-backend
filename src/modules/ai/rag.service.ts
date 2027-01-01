@@ -1,6 +1,7 @@
 import { query, queryOne } from "../../db/pool";
 import { KnowledgeBase, KnowledgeChunk, RAGQueryParams, RAGQueryResult } from "./ai.types";
 import { generateEmbedding, cosineSimilarity } from "./embeddings.service";
+import { withCurrentModel } from "./ai-models";
 import { AIProvider, ChatMessage } from "./ai.provider";
 import { logger } from "../../utils/logger";
 import { assertAiAllowed } from "../billing/plan-limits.service";
@@ -16,14 +17,16 @@ export class RAGService {
     const startTime = Date.now();
 
     // 1. Fetch Knowledge Base
-    const kb = await queryOne<KnowledgeBase>(
+    const saved = await queryOne<KnowledgeBase>(
       `SELECT * FROM knowledge_bases WHERE id = $1 AND tenant_id = $2`,
       [params.knowledgeBaseId, params.tenantId]
     );
 
-    if (!kb) {
+    if (!saved) {
       throw new Error(`Knowledge base ${params.knowledgeBaseId} not found`);
     }
+
+    const kb = withCurrentModel(saved);
 
     if (!kb.is_active) {
       throw new Error(`Knowledge base "${kb.name}" is currently inactive`);

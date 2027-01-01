@@ -13,6 +13,8 @@ import { ordersRouter } from "../../src/modules/commerce/orders.routes";
 import { paymentsRouter } from "../../src/modules/commerce/payments.routes";
 import { productsRouter } from "../../src/modules/commerce/products.routes";
 import { outgoingWebhooksRouter } from "../../src/modules/webhooks/outgoing-webhooks.routes";
+import { aiRouter } from "../../src/modules/ai/ai.routes";
+import { knowledgeBaseRouter } from "../../src/modules/ai/knowledge-base.routes";
 import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { contactFieldsRouter } from "../../src/modules/contact-fields/contact-fields.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
@@ -165,6 +167,8 @@ export async function startApi(): Promise<TestApi> {
       },
     })
   );
+  app.use("/api/ai", aiRouter);
+  app.use("/api/knowledge-bases", knowledgeBaseRouter);
   app.use("/api/campaigns", campaignsRouter);
   app.use("/api/contact-fields", contactFieldsRouter);
   app.use("/api/template-drafts", templateDraftsRouter);
