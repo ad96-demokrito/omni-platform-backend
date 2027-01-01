@@ -1,5 +1,5 @@
 import { createHmac, randomInt, randomUUID } from "crypto";
-import type { Server } from "http";
+import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
 import express from "express";
 import jwt from "jsonwebtoken";
@@ -129,6 +129,24 @@ export interface TestApi {
   close(): Promise<void>;
 }
 
+/**
+ * Starts the server on a free port and returns its origin. `fetch` refuses some ports (6000, 6666, ...) with "bad port",
+ * and the system sometimes hands one of those out, so such a port is given back and another one taken.
+ */
+export async function listen(server: Server): Promise<string> {
+  for (;;) {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      await (await fetch(origin)).arrayBuffer();
+      return origin;
+    } catch (err) {
+      if ((err as { cause?: Error }).cause?.message !== "bad port") throw err;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+}
+
 /** The real routers behind a real HTTP server, without the timers and workers index.ts starts. */
 export async function startApi(): Promise<TestApi> {
   const app = express();
@@ -151,9 +169,8 @@ export async function startApi(): Promise<TestApi> {
   app.use("/webhooks", webhooksRouter);
   app.use(errorHandler);
 
-  const server = app.listen(0);
-  await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const server = createServer(app);
+  const baseUrl = await listen(server);
 
   const request: TestApi["request"] = async (method, path, { auth, body, headers } = {}) => {
     const response = await fetch(`${baseUrl}${path}`, {

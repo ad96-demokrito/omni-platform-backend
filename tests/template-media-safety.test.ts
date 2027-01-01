@@ -1,9 +1,8 @@
 import http from "http";
-import type { AddressInfo } from "net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { query } from "../src/db/pool";
 import { downloadPublicFile, isPublicAddress } from "../src/utils/public-download";
-import { createWorkspace, startApi, TestApi, Workspace } from "./support/fixtures";
+import { createWorkspace, listen, startApi, TestApi, Workspace } from "./support/fixtures";
 
 const { readKeys } = vi.hoisted(() => ({ readKeys: [] as string[] }));
 vi.mock("../src/db/object-storage", async (original) => ({
@@ -42,8 +41,7 @@ let owner: Workspace;
 let other: Workspace;
 
 beforeAll(async () => {
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  origin = await listen(server);
   vi.stubEnv("META_GRAPH_API_BASE_URL", `${origin}/graph`);
   vi.stubEnv("META_APP_ID", "app");
   api = await startApi();
