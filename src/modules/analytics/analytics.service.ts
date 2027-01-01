@@ -1,5 +1,6 @@
 import { query, queryOne } from "../../db/pool";
 import { getMongoDb } from "../../db/mongo";
+import { ORDER_IS_REVENUE_SQL } from "../commerce/orders.service";
 
 export interface AnalyticsOverview {
   totalMessages: number;
@@ -9,7 +10,10 @@ export interface AnalyticsOverview {
   openConversations: number;
   closedConversations: number;
   totalContacts: number;
+  /** All currencies added together; only meaningful with one currency. Use `revenueByCurrency`. */
   totalRevenue: number;
+  /** In whole units (rupees, dollars), largest first. Empty without paid orders. */
+  revenueByCurrency: { currency: string; amount: number }[];
   totalOrders: number;
   paidOrders: number;
   channelDistribution: { channelType: string; count: number }[];
@@ -74,15 +78,21 @@ export async function getAnalyticsOverview(
     [tenantId]
   );
 
-  const orderStats = await queryOne<{ total_revenue: string; total_orders: string; paid_orders: string }>(
+  const orderRows = await query<{ currency: string; revenue: string; total_orders: number; paid_orders: number }>(
     `SELECT
-       COALESCE(SUM(total_amount) FILTER (WHERE payment_status = 'paid'), 0)::text AS total_revenue,
-       COUNT(*)::text AS total_orders,
-       COUNT(*) FILTER (WHERE payment_status = 'paid')::text AS paid_orders
+       upper(currency) AS currency,
+       COALESCE(SUM(total_amount) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}), 0)::text AS revenue,
+       COUNT(*)::int AS total_orders,
+       (COUNT(*) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}))::int AS paid_orders
      FROM orders
-     WHERE tenant_id = $1`,
+     WHERE tenant_id = $1
+     GROUP BY upper(currency)
+     ORDER BY SUM(total_amount) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}) DESC NULLS LAST, 1`,
     [tenantId]
   );
+  const revenueByCurrency = orderRows
+    .filter((row) => row.paid_orders > 0)
+    .map((row) => ({ currency: row.currency, amount: parseFloat(row.revenue) }));
 
   // Aggregate Mongo message stats
   let totalMessages = 0;
@@ -134,9 +144,10 @@ export async function getAnalyticsOverview(
     openConversations: parseInt(convStats?.open || "0", 10),
     closedConversations: parseInt(convStats?.closed || "0", 10),
     totalContacts: parseInt(contactStats?.total || "0", 10),
-    totalRevenue: parseFloat(orderStats?.total_revenue || "0"),
-    totalOrders: parseInt(orderStats?.total_orders || "0", 10),
-    paidOrders: parseInt(orderStats?.paid_orders || "0", 10),
+    totalRevenue: Number(revenueByCurrency.reduce((sum, row) => sum + row.amount, 0).toFixed(2)),
+    revenueByCurrency,
+    totalOrders: orderRows.reduce((sum, row) => sum + row.total_orders, 0),
+    paidOrders: orderRows.reduce((sum, row) => sum + row.paid_orders, 0),
     channelDistribution,
   };
 }
@@ -299,7 +310,7 @@ export async function getConversionFunnel(tenantId: string): Promise<FunnelStage
        (SELECT COUNT(*)::text FROM conversations WHERE tenant_id = $1) AS conversations_engaged,
        (SELECT COUNT(*)::text FROM deals WHERE tenant_id = $1) AS deals_created,
        (SELECT COUNT(*)::text FROM deals WHERE tenant_id = $1 AND lower(stage) IN ('won', 'closed_won')) AS deals_won,
-       (SELECT COUNT(*)::text FROM orders WHERE tenant_id = $1 AND payment_status = 'paid') AS orders_paid`,
+       (SELECT COUNT(*)::text FROM orders WHERE tenant_id = $1 AND ${ORDER_IS_REVENUE_SQL}) AS orders_paid`,
     [tenantId]
   );
 

@@ -329,6 +329,15 @@ export async function setOrderPaymentLink(
   return getOrder(tenantId, id);
 }
 
+/**
+ * SQL: the order counts as revenue. `payment_status` never holds 'paid'; a received payment is 'captured'. Orders
+ * moved on by hand, such as cash on delivery, count as well.
+ */
+export const ORDER_IS_REVENUE_SQL = `(
+  (payment_status = 'captured' OR status IN ('paid', 'processing', 'shipped', 'completed'))
+  AND status <> 'refunded' AND payment_status <> 'refunded'
+)`;
+
 export async function getOrderStats(tenantId: string): Promise<{
   totalOrders: number;
   totalRevenue: number;
@@ -349,7 +358,7 @@ export async function getOrderStats(tenantId: string): Promise<{
   }>(
     `SELECT
        count(*)::text AS total_orders,
-       COALESCE(SUM(CASE WHEN payment_status = 'captured' OR status IN ('paid', 'processing', 'shipped', 'completed') THEN total_amount ELSE 0 END), 0)::text AS total_revenue,
+       COALESCE(SUM(total_amount) FILTER (WHERE ${ORDER_IS_REVENUE_SQL}), 0)::text AS total_revenue,
        count(*) FILTER (WHERE status = 'pending')::text AS pending_count,
        count(*) FILTER (WHERE status = 'paid' OR payment_status = 'captured')::text AS paid_count,
        count(*) FILTER (WHERE status = 'completed')::text AS completed_count
