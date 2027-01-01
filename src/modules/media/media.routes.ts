@@ -78,7 +78,8 @@ mediaRouter.post(
 /**
  * GET /api/media/download-url?key=<tenantId>/<conversationId>/<file>
  *
- * Generates presigned S3 / MinIO download URL.
+ * `downloadUrl`: presigned link to the object store (1 hour). `fileUrl`: signed link through this API (about a day),
+ * which also works where browsers cannot reach the store.
  */
 mediaRouter.get(
   "/download-url",
@@ -89,7 +90,7 @@ mediaRouter.get(
     // Another tenant's file is reported as missing, same as any other cross-tenant resource.
     if (!tenantOwnsKey(req.auth!.tenantId, key)) return res.status(404).json({ error: "Media not found" });
     const url = await getMediaDownloadUrl(key);
-    res.json({ url, downloadUrl: url });
+    res.json({ url, downloadUrl: url, fileUrl: signedMediaUrl(key) });
   })
 );
 

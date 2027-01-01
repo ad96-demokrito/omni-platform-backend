@@ -20,6 +20,7 @@ import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { contactFieldsRouter } from "../../src/modules/contact-fields/contact-fields.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
 import { dealsRouter } from "../../src/modules/deals/deals.routes";
+import { mediaRouter } from "../../src/modules/media/media.routes";
 import { platformAuthRouter } from "../../src/modules/platform-auth/platform-auth.routes";
 import { platformStaffRouter } from "../../src/modules/platform-governance/platform-staff.routes";
 import { systemRouter } from "../../src/modules/system/system.routes";
@@ -182,6 +183,7 @@ export async function startApi(): Promise<TestApi> {
   app.use("/api/platform/staff", platformStaffRouter);
   app.use("/api/webchat", webchatRouter);
   app.use("/api/deals", dealsRouter);
+  app.use("/api/media", mediaRouter);
   app.use("/api/analytics", analyticsRouter);
   app.use("/api/contacts", contactsRouter);
   app.use("/api/products", productsRouter);

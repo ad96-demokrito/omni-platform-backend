@@ -3440,7 +3440,7 @@
                 "example.jpg"
               ]
             },
-            "description": ""
+            "description": "New links to an uploaded file: `url` and `downloadUrl` (object store, 1 hour) and `fileUrl` (signed link through the API, about a day, no login needed). 404 for another tenant's file."
           },
           "response": [],
           "event": [
