@@ -6,6 +6,7 @@
 
 import { isUuid } from "../../utils/http-error";
 import { CarouselCardInput, normalizeCarouselCards } from "../channels/carousel-send";
+import { normalizeButtonValues, type TemplateButtonValue } from "../channels/template-button-values";
 
 export interface TemplateButtonAction {
   buttonText: string;
@@ -92,6 +93,8 @@ export type TemplateNode = {
   headerValue?: string; // static URL or {{variable}} or text
   mediaStorageKey?: string; // S3/MinIO key for uploaded template media asset
   filename?: string;
+  /** Website link endings and copy codes of the template's own buttons. */
+  buttonParams?: TemplateButtonValue[];
   /** Per-card media, variables and button params when the template is a media-card carousel. */
   carouselCards?: CarouselCardInput[];
   buttons?: TemplateButtonAction[];
@@ -303,6 +306,11 @@ export function validateFlowDefinition(
         break;
       case "template":
         if (!node.templateName) errors.push(`Node "${node.id}" (template) is missing templateName`);
+        try {
+          normalizeButtonValues(node.buttonParams);
+        } catch (err) {
+          errors.push(`Node "${node.id}" (template): ${err instanceof Error ? err.message : "invalid button values"}`);
+        }
         if (node.carouselCards !== undefined) {
           try {
             normalizeCarouselCards(node.carouselCards);

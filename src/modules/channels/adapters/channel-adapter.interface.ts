@@ -18,6 +18,13 @@ export interface NormalizedMessage {
   receivedAt: Date;
 }
 
+/** A button value of a standard template; `index` is the button's position on the template. */
+export interface OutboundTemplateButton {
+  index: number;
+  subType: "url" | "copy_code";
+  param: string;
+}
+
 /** A button parameter of a carousel card; `index` is the button's position on the template card. */
 export interface OutboundCarouselButton {
   index: number;
@@ -47,6 +54,8 @@ export interface OutboundMessage {
   templateParams?: Record<string, string>;
   headerType?: "TEXT" | "IMAGE" | "DOCUMENT" | "VIDEO";
   headerValue?: string;
+  /** Website link endings and copy codes of a standard template. */
+  buttonParams?: OutboundTemplateButton[];
   /** Cards of a media-card carousel template; the card count must match the template. */
   carouselCards?: OutboundCarouselCard[];
   catalogId?: string;

@@ -6,6 +6,13 @@ import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 /** Same limit as an uploaded file (media.routes.ts). */
 const MAX_SAMPLE_BYTES = 100 * 1024 * 1024;
 
+/** File types Meta accepts as a header sample. */
+const SAMPLE_TYPES: Record<string, { types: string[]; label: string }> = {
+  IMAGE: { types: ["image/jpeg", "image/png"], label: "a JPG or PNG image" },
+  VIDEO: { types: ["video/mp4"], label: "an MP4 video" },
+  DOCUMENT: { types: ["application/pdf"], label: "a PDF document" },
+};
+
 /**
  * Meta only accepts a template header example as a handle from its Resumable Upload API —
  * a plain URL in `example.header_handle` is rejected with "Invalid parameter".
@@ -73,6 +80,7 @@ export async function uploadHeaderSample(params: {
   tenantId: string;
   accessToken: string;
   apiBaseUrl: string;
+  format?: string;
   mediaStorageKey?: string;
   source?: string;
 }): Promise<string> {
@@ -84,6 +92,10 @@ export async function uploadHeaderSample(params: {
     params.mediaStorageKey,
     params.source
   );
+  const allowed = SAMPLE_TYPES[params.format ?? ""];
+  if (allowed && !allowed.types.includes(contentType.split(";")[0].trim().toLowerCase())) {
+    throw httpError(400, `The header sample must be ${allowed.label}.`);
+  }
 
   const sessionUrl =
     `${params.apiBaseUrl}/${appId}/uploads` +

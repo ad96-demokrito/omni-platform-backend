@@ -455,6 +455,15 @@ function buildOutboundBody(message: OutboundMessage) {
       });
     }
 
+    for (const { index, subType, param } of message.buttonParams ?? []) {
+      components.push({
+        type: "button",
+        sub_type: subType,
+        index: String(index),
+        parameters: [subType === "url" ? { type: "text", text: param } : { type: "coupon_code", coupon_code: param }],
+      });
+    }
+
     // Media-card carousel: one entry per card, in the template's card order.
     if (message.carouselCards && message.carouselCards.length > 0) {
       components.push({

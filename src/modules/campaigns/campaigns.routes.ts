@@ -28,6 +28,7 @@ import {
   assertTenantOwnsCarouselMedia,
   normalizeCarouselCards,
 } from "../channels/carousel-send";
+import { normalizeButtonValues, type TemplateButtonValue } from "../channels/template-button-values";
 import { getChannelWithCredentials } from "../channels/channels.service";
 import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 
@@ -192,8 +193,10 @@ campaignsRouter.post(
 
     // Uploaded template media is read from object storage by key: it must be this tenant's own file.
     let carouselCards: CarouselCardInput[] | undefined;
+    let buttonParams: TemplateButtonValue[] | undefined;
     if (type === "broadcast") {
       try {
+        buttonParams = normalizeButtonValues(definition?.buttonParams);
         if (definition?.carouselCards !== undefined) {
           carouselCards = normalizeCarouselCards(definition.carouselCards);
           assertTenantOwnsCarouselMedia(req.auth!.tenantId, carouselCards);
@@ -216,6 +219,7 @@ campaignsRouter.post(
     const mergedDefinition = {
       ...definition,
       ...(carouselCards ? { carouselCards } : {}),
+      ...(buttonParams ? { buttonParams } : {}),
       ...(dripSteps ? { steps: dripSteps } : {}),
       ...(type === "flow" && req.body.flowId ? { flowId: req.body.flowId } : {}),
       ...(type === "broadcast" && req.body.message ? { text: req.body.message } : {}),

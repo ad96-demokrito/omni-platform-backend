@@ -9,6 +9,7 @@ import {
   HandoffPriority,
 } from "./flows.types";
 import { CarouselCardInput, mapCarouselCardTexts } from "../channels/carousel-send";
+import { mapButtonValues, type TemplateButtonValue } from "../channels/template-button-values";
 import { RAGService } from "../ai/rag.service";
 import { CopilotService } from "../ai/copilot.service";
 
@@ -22,6 +23,7 @@ export interface OutboundFlowMessage {
   headerValue?: string;
   mediaStorageKey?: string;
   filename?: string;
+  buttonParams?: TemplateButtonValue[];
   carouselCards?: CarouselCardInput[];
   nodeId?: string;
   waitForDelivery?: boolean;
@@ -254,6 +256,7 @@ async function runFlowSteps(
           headerValue: interpolatedHeaderValue,
           mediaStorageKey: node.mediaStorageKey,
           filename: node.filename,
+          buttonParams: mapButtonValues(node.buttonParams, (value) => interpolate(value, variables)),
           carouselCards: node.carouselCards
             ? mapCarouselCardTexts(node.carouselCards, (value) => interpolate(value, variables))
             : undefined,

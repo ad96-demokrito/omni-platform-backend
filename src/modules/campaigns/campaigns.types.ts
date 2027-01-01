@@ -1,4 +1,5 @@
 import type { CarouselCardInput } from "../channels/carousel-send";
+import { normalizeButtonValues, type TemplateButtonValue } from "../channels/template-button-values";
 import { isSafeMediaKey } from "../media/media.service";
 
 export interface BroadcastDefinition {
@@ -12,6 +13,7 @@ export interface BroadcastDefinition {
   headerValue?: string;
   mediaStorageKey?: string;
   filename?: string;
+  buttonParams?: TemplateButtonValue[];
   /** Per-card media, variables and button params for a media-card carousel template. */
   carouselCards?: CarouselCardInput[];
 }
@@ -31,6 +33,7 @@ export interface TemplateMessage {
   headerValue?: string;
   mediaStorageKey?: string;
   filename?: string;
+  buttonParams?: TemplateButtonValue[];
   carouselCards?: CarouselCardInput[];
 }
 
@@ -60,7 +63,8 @@ const isText = (value: unknown, maxLength: number): value is string =>
 /** Validates the template of a drip step. Whether Meta approved it is checked at launch. */
 function normalizeStepTemplate(raw: unknown): TemplateMessage | { error: string } {
   if (typeof raw !== "object" || raw === null) return { error: "has an invalid template" };
-  const { name, language, params, headerType, headerValue, mediaStorageKey, filename } = raw as Record<string, unknown>;
+  const { name, language, params, headerType, headerValue, mediaStorageKey, filename, buttonParams } =
+    raw as Record<string, unknown>;
   if (typeof name !== "string" || !TEMPLATE_NAME_PATTERN.test(name)) return { error: "has an invalid template name" };
   if (typeof language !== "string" || !TEMPLATE_LANGUAGE_PATTERN.test(language)) {
     return { error: "has an invalid template language" };
@@ -93,6 +97,12 @@ function normalizeStepTemplate(raw: unknown): TemplateMessage | { error: string 
   if (filename !== undefined) {
     if (!isText(filename, 255)) return { error: "has an invalid file name" };
     template.filename = filename;
+  }
+  try {
+    const values = normalizeButtonValues(buttonParams);
+    if (values) template.buttonParams = values;
+  } catch (err) {
+    return { error: `is invalid: ${(err as Error).message}` };
   }
   return template;
 }

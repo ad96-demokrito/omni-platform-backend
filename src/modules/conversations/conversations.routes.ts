@@ -176,6 +176,7 @@ conversationsRouter.post(
       templateParams,
       headerType,
       headerValue,
+      buttonParams,
       carouselCards,
     } = req.body || {};
 
@@ -199,6 +200,7 @@ conversationsRouter.post(
         templateParams,
         headerType,
         headerValue,
+        buttonParams,
         carouselCards,
       });
       res.status(201).json(message);
@@ -297,6 +299,7 @@ conversationsRouter.post(
       headerValue,
       mediaStorageKey,
       filename,
+      buttonParams,
       carouselCards,
     } = req.body || {};
     if (!templateName) {
@@ -317,6 +320,7 @@ conversationsRouter.post(
         headerValue,
         mediaStorageKey,
         filename,
+        buttonParams,
         carouselCards,
       });
       res.status(201).json(message);

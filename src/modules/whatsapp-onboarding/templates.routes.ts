@@ -4,7 +4,8 @@ import { asyncHandler } from "../../middleware/async-handler";
 import { getChannelWithCredentials } from "../channels/channels.service";
 import { listTemplates, createTemplate, deleteTemplate } from "./templates.service";
 import { AuditService } from "../audit/audit.service";
-import { collectMediaStorageKeys, validateCarouselTemplate } from "./carousel-template";
+import { collectMediaStorageKeys, hasCarousel } from "./carousel-template";
+import { validateTemplate } from "./standard-template";
 import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 import { Logger } from "../../utils/logger";
 import { getGraphApiBaseUrl } from "../../config/meta";
@@ -88,9 +89,10 @@ templatesRouter.post(
       }
     }
 
-    const carouselError = validateCarouselTemplate(category, components);
-    if (carouselError) {
-      return res.status(400).json({ error: carouselError, code: "INVALID_CAROUSEL_TEMPLATE" });
+    const problem = validateTemplate({ name, language, category, components });
+    if (problem) {
+      const code = hasCarousel(components) ? "INVALID_CAROUSEL_TEMPLATE" : "INVALID_TEMPLATE";
+      return res.status(400).json({ error: problem, code });
     }
 
     try {

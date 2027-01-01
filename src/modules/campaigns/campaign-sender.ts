@@ -29,6 +29,7 @@ import { runFlowForConversation, FlowRunSkipReason } from "../flows/flow-engine-
 import { getFlow } from "../flows/flows.service";
 import type { FlowDefinition } from "../flows/flows.types";
 import { mapCarouselCardTexts } from "../channels/carousel-send";
+import { mapButtonValues } from "../channels/template-button-values";
 import { syncRecipientWithMessageStatus } from "./campaign-delivery-sync";
 
 const log = logger.child({ module: "campaign-sender" });
@@ -210,6 +211,7 @@ async function sendTemplate(
     headerValue,
     mediaStorageKey: template.mediaStorageKey,
     filename: template.filename,
+    buttonParams: mapButtonValues(template.buttonParams, (value) => interpolate(value, variables)),
     // Carousel cards: {{name}}-style tokens are filled per recipient.
     carouselCards: template.carouselCards
       ? mapCarouselCardTexts(template.carouselCards, (value) => interpolate(value, variables))

@@ -173,6 +173,12 @@ interface MetaUploadContext {
   apiBaseUrl: string;
 }
 
+/** Meta wants only what replaces {{1}}; people often paste the whole link. */
+function urlSampleValue(url: string | undefined, sample: string): string {
+  const fixedPart = url?.split("{{")[0];
+  return fixedPart && sample.startsWith(fixedPart) ? sample.slice(fixedPart.length) || sample : sample;
+}
+
 /** Maps our button form to Meta's button objects. Shared by the top-level BUTTONS and carousel cards. */
 function buildMetaButtons(buttons: TemplateButton[]): Record<string, unknown>[] {
   return buttons.map((btn) => {
@@ -183,7 +189,7 @@ function buildMetaButtons(buttons: TemplateButton[]): Record<string, unknown>[] 
       b.text = btn.text;
       b.url = btn.url;
       if (btn.example) {
-        b.example = Array.isArray(btn.example) ? btn.example : [btn.example];
+        b.example = [btn.example].flat().map((sample) => urlSampleValue(btn.url, sample));
       }
     } else if (btn.type === "PHONE_NUMBER") {
       b.text = btn.text;
@@ -211,6 +217,7 @@ async function buildMediaHeaderExample(
         tenantId: ctx.tenantId,
         accessToken: ctx.accessToken,
         apiBaseUrl: ctx.apiBaseUrl,
+        format: comp.format,
         mediaStorageKey: comp.mediaStorageKey,
         source: given,
       });

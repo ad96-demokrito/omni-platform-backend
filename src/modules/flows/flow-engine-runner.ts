@@ -161,6 +161,7 @@ async function sendFlowMessages(params: {
             headerValue: msg.headerValue,
             mediaStorageKey: msg.mediaStorageKey,
             filename: msg.filename,
+            buttonParams: msg.buttonParams,
             carouselCards: msg.carouselCards,
           }
         : { tenantId, conversationId, purpose, text: msg.text }

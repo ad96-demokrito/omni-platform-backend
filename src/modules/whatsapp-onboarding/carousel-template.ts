@@ -20,11 +20,11 @@ const VARIABLE_PATTERN = /\{\{(\d+)\}\}/g;
 
 type Json = Record<string, unknown>;
 
-function isRecord(value: unknown): value is Json {
+export function isRecord(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function asString(value: unknown): string {
+export function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
@@ -32,7 +32,7 @@ function distinctVariables(text: string): string[] {
   return Array.from(new Set(Array.from(text.matchAll(VARIABLE_PATTERN), (m) => m[1])));
 }
 
-function findComponent(components: unknown[], type: string): Json | undefined {
+export function findComponent(components: unknown[], type: string): Json | undefined {
   return components.find((c): c is Json => isRecord(c) && c.type === type);
 }
 
@@ -68,13 +68,12 @@ export function collectMediaStorageKeys(components: unknown): unknown[] {
   return keys;
 }
 
-/** Returns a human-readable error, or null when the card's button is valid. */
-function validateCardButton(button: unknown, cardNo: number): string | null {
-  const label = `Card ${cardNo}`;
+/** Returns a human-readable error, or null when a quick reply, URL or phone button is valid. */
+export function validateButton(button: unknown, label: string): string | null {
   if (!isRecord(button)) return `${label}: invalid button.`;
   const type = asString(button.type);
   if (!CARD_BUTTON_TYPES.includes(type)) {
-    return `${label}: carousel buttons must be Quick reply, URL or Phone number.`;
+    return `${label}: the type must be Quick reply, URL or Phone number.`;
   }
   const text = asString(button.text).trim();
   if (!text) return `${label}: every button needs text.`;
@@ -195,7 +194,7 @@ export function validateCarouselTemplate(category: unknown, components: unknown)
       return `Card ${cardNo}: add 1 or ${CAROUSEL_MAX_CARD_BUTTONS} buttons.`;
     }
     for (const button of buttonList) {
-      const buttonError = validateCardButton(button, cardNo);
+      const buttonError = validateButton(button, `Card ${cardNo}`);
       if (buttonError) return buttonError;
     }
     const shape = buttonList.map((b) => asString((b as Json).type)).join(",");

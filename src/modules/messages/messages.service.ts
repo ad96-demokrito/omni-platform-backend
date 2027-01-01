@@ -16,6 +16,7 @@ import { ChannelSendError } from "../channels/send-error";
 import { resolveHeaderMediaUrl } from "../../db/object-storage";
 import type { OutboundCarouselCard } from "../channels/adapters/channel-adapter.interface";
 import { CarouselCardInput, findBlankTemplateValue, prepareCarouselForSend } from "../channels/carousel-send";
+import { normalizeButtonValues, type TemplateButtonValue } from "../channels/template-button-values";
 import {
   isSafeMediaKey,
   keyFromMediaUrl,
@@ -337,6 +338,8 @@ export async function sendOutboundMessage(params: {
   templateParams?: Record<string, string>;
   headerType?: "TEXT" | "IMAGE" | "DOCUMENT" | "VIDEO";
   headerValue?: string;
+  /** Website link endings and copy codes (see channels/template-button-values.ts); validated here. */
+  buttonParams?: unknown;
   /** Cards of a media-card carousel template (see channels/carousel-send.ts); validated here. */
   carouselCards?: unknown;
 }): Promise<Message> {
@@ -407,11 +410,13 @@ export async function sendOutboundMessage(params: {
 
   let providerMessageId: string | undefined;
   let storedCarouselCards: CarouselCardInput[] | undefined;
+  let buttonParams: TemplateButtonValue[] | undefined;
 
   if (type === "template") {
     // Send WhatsApp template message
     if (!templateName) throw new Error("templateName is required for template messages");
-    const blankValue = findBlankTemplateValue(templateParams, carouselCards);
+    buttonParams = normalizeButtonValues(params.buttonParams);
+    const blankValue = findBlankTemplateValue(templateParams, carouselCards, buttonParams);
     if (blankValue) {
       throw Object.assign(new Error(`Not sent: the template value ${blankValue} is empty for this contact`), {
         status: 422,
@@ -435,6 +440,7 @@ export async function sendOutboundMessage(params: {
         headerType,
         headerValue: resolvedHeaderValue,
         filename,
+        buttonParams,
         carouselCards: outboundCarouselCards,
       },
       channel.credentials || {}
@@ -479,6 +485,7 @@ export async function sendOutboundMessage(params: {
       headerValue: mediaStorageKey ? `/api/media/file?key=${encodeURIComponent(mediaStorageKey)}` : headerValue,
       mediaStorageKey,
       filename,
+      ...(buttonParams?.length ? { buttonParams } : {}),
       // Cards keep their storage keys, never signed URLs (those expire); toMessage re-signs on read.
       ...(storedCarouselCards ? { carouselCards: storedCarouselCards } : {}),
     };

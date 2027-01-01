@@ -1,6 +1,7 @@
 import { getGraphApiBaseUrl } from "../../config/meta";
 import { logger } from "../../utils/logger";
 import type { Channel } from "../channels/channels.service";
+import { describeButtonValue } from "../channels/template-button-values";
 import { findFirstMessages } from "../flows/flow-first-messages";
 import type { FlowDefinition } from "../flows/flows.types";
 import { listAllTemplates, TemplateComponent, WhatsAppTemplate } from "../whatsapp-onboarding/templates.service";
@@ -88,6 +89,13 @@ function findMissingValue(message: TemplateMessage, template: WhatsAppTemplate):
   const headerIsEmpty = isBlank(message.headerValue) && isBlank(message.mediaStorageKey);
   if (headerIsMedia && headerIsEmpty) return `needs a header ${header.format!.toLowerCase()}`;
   if (!headerIsMedia && variablesIn(header?.text).length > 0 && headerIsEmpty) return "needs a header text";
+
+  for (const [index, button] of (component(template, "BUTTONS")?.buttons ?? []).entries()) {
+    const subType = button.type === "COPY_CODE" ? "copy_code" : "url";
+    if (subType === "url" && !(button.type === "URL" && button.url?.includes("{{"))) continue;
+    const given = message.buttonParams?.find((value) => value.index === index && value.subType === subType);
+    if (isBlank(given?.param)) return `needs a value for ${describeButtonValue({ index, subType })}`;
+  }
 
   const cards = component(template, "CAROUSEL")?.cards?.length ?? 0;
   if (cards > 0 && message.carouselCards?.length !== cards) return `needs content for its ${cards} cards`;
