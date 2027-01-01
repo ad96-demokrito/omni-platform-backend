@@ -3,6 +3,7 @@ import { query, queryOne, withTransaction } from "../../db/pool";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
 import { AuditService } from "../audit/audit.service";
 import { ASSIGNABLE_ROLES } from "../teams/teams.service";
+import { messagePreview } from "../messages/message-text";
 import { httpError, isUuid } from "../../utils/http-error";
 import { logger } from "../../utils/logger";
 
@@ -319,12 +320,7 @@ export async function listConversations(
       .toArray();
 
     for (const doc of latestDocs) {
-      const text =
-        doc.content?.text ||
-        (typeof doc.content === "string" ? doc.content : "") ||
-        (doc.type === "template" ? `[Template: ${doc.content?.templateName || ""}]` : "") ||
-        (doc.type ? `[${doc.type}]` : "");
-      latestMessageMap[doc._id] = text;
+      latestMessageMap[doc._id] = messagePreview(doc.type, doc.content) || (doc.type ? `[${doc.type}]` : "");
     }
   } catch (err) {
     // Non-fatal MongoDB aggregation fallback

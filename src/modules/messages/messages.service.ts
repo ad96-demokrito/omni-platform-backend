@@ -24,6 +24,8 @@ import {
   signedMediaUrl,
   tenantOwnsKey,
 } from "../media/media.service";
+import { loadTemplateSnapshot, type TemplateSnapshot } from "../whatsapp-onboarding/template-snapshot";
+import { messagePreview, messageText } from "./message-text";
 import { isUuid } from "../../utils/http-error";
 import { indexMessage } from "../search/search.service";
 import { emitRealtimeEvent } from "../realtime/websocket.service";
@@ -39,6 +41,9 @@ import { logger } from "../../utils/logger";
  *   automated - campaigns, drips, and flow steps started by a timer or a delivery receipt; blocked after STOP
  */
 export type MessagePurpose = "agent" | "reply" | "automated";
+
+/** What the WhatsApp adapter sends when no language is given. */
+const DEFAULT_TEMPLATE_LANGUAGE = "en";
 
 export const OPTED_OUT_CODE = "OPTED_OUT";
 export const OPTED_OUT_MESSAGE = "Not sent: contact opted out of messages";
@@ -62,6 +67,8 @@ export interface Message {
   direction: "inbound" | "outbound";
   type: string;
   text?: string;
+  /** One line for a conversation list; for a template the text the customer received. */
+  preview?: string;
   mediaUrl?: string;
   mediaStorageKey?: string;
   content: Record<string, any>;
@@ -132,16 +139,6 @@ function withSignedCarouselMedia(tenantId: string, content: Record<string, any>)
 function toMessage(doc: MessageDoc): Message {
   // Older webchat uploads were saved with type "file"; every consumer understands "document".
   const type = doc.type === "file" ? "document" : doc.type;
-  const rawText = doc.content?.text || (typeof doc.content === "string" ? doc.content : "");
-  const text =
-    rawText ||
-    (type === "template" ? `[Template: ${doc.content?.templateName || ""}]` : "") ||
-    (type === "image" ? "[Image]" : "") ||
-    (type === "document" ? (doc.content?.filename ? `[Document: ${doc.content.filename}]` : "[Document]") : "") ||
-    (type === "audio" ? "[Audio]" : "") ||
-    (type === "video" ? "[Video]" : "") ||
-    (type === "sticker" ? "[Sticker]" : "") ||
-    "";
 
   const isoDate = doc.sentAt ? new Date(doc.sentAt).toISOString() : new Date().toISOString();
   const storedUrl = doc.content?.headerValue || doc.content?.mediaUrl || doc.content?.mediaProviderId;
@@ -160,7 +157,8 @@ function toMessage(doc: MessageDoc): Message {
     conversationId: doc.conversationId,
     direction: doc.direction,
     type,
-    text,
+    text: messageText(type, doc.content),
+    preview: messagePreview(type, doc.content),
     mediaUrl,
     mediaStorageKey,
     content: withSignedCarouselMedia(doc.tenantId, doc.content),
@@ -411,6 +409,7 @@ export async function sendOutboundMessage(params: {
   let providerMessageId: string | undefined;
   let storedCarouselCards: CarouselCardInput[] | undefined;
   let buttonParams: TemplateButtonValue[] | undefined;
+  let templateSnapshot: TemplateSnapshot | undefined;
 
   if (type === "template") {
     // Send WhatsApp template message
@@ -429,6 +428,15 @@ export async function sendOutboundMessage(params: {
       const prepared = await prepareCarouselForSend(tenantId, carouselCards);
       storedCarouselCards = prepared.stored;
       outboundCarouselCards = prepared.outbound;
+    }
+    // Before the send: a delivery receipt can arrive right after it and needs the saved message.
+    if (channel.type === "whatsapp") {
+      templateSnapshot = await loadTemplateSnapshot(
+        tenantId,
+        channel.credentials || {},
+        templateName,
+        templateLanguage || DEFAULT_TEMPLATE_LANGUAGE
+      );
     }
     const result = await adapter.send(
       {
@@ -485,6 +493,7 @@ export async function sendOutboundMessage(params: {
       headerValue: mediaStorageKey ? `/api/media/file?key=${encodeURIComponent(mediaStorageKey)}` : headerValue,
       mediaStorageKey,
       filename,
+      ...(templateSnapshot ? { template: templateSnapshot } : {}),
       ...(buttonParams?.length ? { buttonParams } : {}),
       // Cards keep their storage keys, never signed URLs (those expire); toMessage re-signs on read.
       ...(storedCarouselCards ? { carouselCards: storedCarouselCards } : {}),

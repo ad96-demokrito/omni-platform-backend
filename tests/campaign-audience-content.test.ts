@@ -195,7 +195,7 @@ describe("launch checks (S4)", () => {
     await runCampaignWorker(workspace);
     expect(sentTo(contacts[0].phone)[0]).toMatchObject({ templateName: "greeting", templateParams: { "1": "Priya" } });
     expect(sentMessages).toHaveLength(3);
-    expect(metaCalls).toBe(2); // the two pages of one list
+    expect(metaCalls).toBe(4); // two pages for the check, and two once for the wording kept with the messages
   });
 
   it("continues a text drip that was already running", async () => {

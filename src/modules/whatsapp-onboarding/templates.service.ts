@@ -78,6 +78,8 @@ const TEMPLATE_PAGE_SIZE = 100;
 const TEMPLATE_MAX_PAGES = 20;
 const TEMPLATE_PAGE_TIMEOUT_MS = 15_000;
 const TEMPLATE_CREATE_TIMEOUT_MS = 30_000;
+/** A message waits for this lookup, so it must be short. */
+const TEMPLATE_LOOKUP_TIMEOUT_MS = 4_000;
 
 /** Meta did not give a usable answer to a new template, so it may or may not exist there now. */
 export class TemplateOutcomeUnknownError extends Error {
@@ -100,16 +102,18 @@ async function fetchTemplatePages(
   wabaId: string,
   accessToken: string,
   apiBaseUrl: string,
-  fields: string
+  fields: string,
+  options: { name?: string; timeoutMs?: number } = {}
 ): Promise<{ templates: WhatsAppTemplate[]; complete: boolean }> {
   const templates: WhatsAppTemplate[] = [];
   let url: string | null =
-    `${apiBaseUrl}/${wabaId}/message_templates?fields=${fields}&limit=${TEMPLATE_PAGE_SIZE}`;
+    `${apiBaseUrl}/${wabaId}/message_templates?fields=${fields}&limit=${TEMPLATE_PAGE_SIZE}` +
+    (options.name ? `&name=${encodeURIComponent(options.name)}` : "");
 
   for (let page = 0; page < TEMPLATE_MAX_PAGES && url; page += 1) {
     const response: Response = await fetch(url, {
       headers: { Authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(TEMPLATE_PAGE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(options.timeoutMs ?? TEMPLATE_PAGE_TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(await describeMetaError(response));
     const body = (await response.json()) as { data?: MetaTemplateRaw[]; paging?: { next?: string } };
@@ -144,6 +148,18 @@ export async function listTemplates(
   apiBaseUrl: string
 ): Promise<WhatsAppTemplate[]> {
   return (await listAllTemplates(wabaId, accessToken, apiBaseUrl)).templates;
+}
+
+/** The templates with this name, one per language. Meta also returns longer names that contain it. */
+export async function findTemplatesByName(
+  wabaId: string,
+  accessToken: string,
+  apiBaseUrl: string,
+  name: string
+): Promise<WhatsAppTemplate[]> {
+  const options = { name, timeoutMs: TEMPLATE_LOOKUP_TIMEOUT_MS };
+  const { templates } = await fetchTemplatePages(wabaId, accessToken, apiBaseUrl, "name,language,category,components", options);
+  return templates.filter((template) => template.name === name);
 }
 
 /** One template's health as Meta reports it, without the (large) components. */
