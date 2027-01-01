@@ -44,29 +44,22 @@ dealsRouter.get(
 
 dealsRouter.post(
   "/",
+  canWorkDeals,
   asyncHandler(async (req: AuthedRequest, res) => {
     const { contactId, title, stage, value } = req.body || {};
     if (!contactId || !title) {
       return res.status(400).json({ error: "contactId and title are required" });
     }
-    // Kept as its own try/catch for a specific message; the global handler's
-    // generic 23503 mapping would work too, but "contactId does not refer
-    // to an existing contact" is more useful than "refers to a record that
-    // does not exist" here.
-    try {
-      const deal = await createDeal({ tenantId: req.auth!.tenantId, contactId, title, stage, value });
-      res.status(201).json(deal);
-    } catch (err: any) {
-      if (err?.code === "23503") {
-        return res.status(400).json({ error: "contactId does not refer to an existing contact" });
-      }
-      throw err; // let asyncHandler -> global handler deal with anything else
-    }
+    const deal =
+      isUuid(contactId) && (await createDeal({ tenantId: req.auth!.tenantId, contactId, title, stage, value }));
+    if (!deal) throw httpError(400, "contactId does not refer to an existing contact");
+    res.status(201).json(deal);
   })
 );
 
 dealsRouter.patch(
   "/:id/stage",
+  canWorkDeals,
   asyncHandler(async (req: AuthedRequest, res) => {
     const { stage } = req.body || {};
     if (!stage) return res.status(400).json({ error: "stage is required" });

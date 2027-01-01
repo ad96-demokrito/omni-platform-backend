@@ -12,19 +12,21 @@ export interface Deal {
   updated_at: string;
 }
 
+/** Returns null when this workspace has no such contact: the foreign key alone would accept any workspace's. */
 export async function createDeal(params: {
   tenantId: string;
   contactId: string;
   title: string;
   stage?: string;
   value?: number;
-}): Promise<Deal> {
-  const row = await queryOne<Deal>(
+}): Promise<Deal | null> {
+  return queryOne<Deal>(
     `INSERT INTO deals (tenant_id, contact_id, title, stage, value)
-     VALUES ($1, $2, $3, COALESCE($4, 'new'), $5) RETURNING *`,
+     SELECT c.tenant_id, c.id, $3, COALESCE($4, 'new'), $5::numeric
+     FROM contacts c WHERE c.id = $2 AND c.tenant_id = $1
+     RETURNING *`,
     [params.tenantId, params.contactId, params.title, params.stage ?? null, params.value ?? null]
   );
-  return row!;
 }
 
 export async function listDeals(

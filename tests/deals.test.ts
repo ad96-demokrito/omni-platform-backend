@@ -82,6 +82,40 @@ describe("deleting a deal", () => {
   });
 });
 
+describe("creating a deal", () => {
+  const create = (contactId: unknown, auth = workspace.auth) =>
+    api.request("POST", "/api/deals", { auth, body: { contactId, title: "Fresh" } });
+  const countOf = async (contactId: string) =>
+    (await queryOne<{ n: number }>("SELECT count(*)::int AS n FROM deals WHERE contact_id = $1", [contactId]))?.n;
+
+  it("works for an agent, with the default stage", async () => {
+    const contact = await createContact(workspace);
+    const { status, body } = await create(contact.id, agent);
+    expect(status).toBe(201);
+    expect(body).toMatchObject({ tenant_id: workspace.tenantId, contact_id: contact.id, stage: "new", value: null });
+  });
+
+  it("refuses a contact of another workspace like one that does not exist", async () => {
+    const foreign = await createContact(other);
+    const answers = [await create(foreign.id), await create(randomUUID()), await create("x")];
+    for (const { status, body } of answers) {
+      expect(status).toBe(400);
+      expect(body.error).toBe("contactId does not refer to an existing contact");
+    }
+    expect(await countOf(foreign.id)).toBe(0);
+  });
+
+  it("is refused to a viewer, also moving one", async () => {
+    const contact = await createContact(workspace);
+    expect((await create(contact.id, viewer)).status).toBe(403);
+    expect(await countOf(contact.id)).toBe(0);
+    const move = (auth: string) => api.request("PATCH", `/api/deals/${dealId}/stage`, { auth, body: { stage: "Won" } });
+    expect((await move(viewer)).status).toBe(403);
+    expect(await stored()).toEqual(unchanged);
+    expect((await move(agent)).status).toBe(200);
+  });
+});
+
 describe("access", () => {
   it.each(["another workspace", "a viewer", "nobody"])("is refused to %s", async (who) => {
     const [auth, status] = { "another workspace": [other.auth, 404], "a viewer": [viewer, 403], nobody: ["", 401] }[who] as [string, number];
