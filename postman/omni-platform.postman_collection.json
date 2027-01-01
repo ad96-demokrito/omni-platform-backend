@@ -5,6 +5,7 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
+    { "key": "templateDraftId", "value": "" },
     { "key": "contactFieldId", "value": "" },
     {
       "key": "baseUrl",
@@ -5812,6 +5813,257 @@
               ]
             },
             "description": "Removes label and default; values on contacts stay. 409 FIELD_IN_USE with the templates when a setup reads it."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204 or 409', () => pm.expect(pm.response.code).to.be.oneOf([204, 409]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "24. Template drafts (plan 034)",
+      "item": [
+        {
+          "name": "Create Template Draft",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/template-drafts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "template-drafts"
+              ]
+            },
+            "description": "Owner/admin. Everything except channelId is optional; a draft may be incomplete. 409 DRAFT_LIMIT at 200 drafts.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"channelId\": \"{{embeddedSignupChannelId}}\",\n  \"name\": \"postman_draft\",\n  \"language\": \"en_US\",\n  \"category\": \"UTILITY\",\n  \"components\": [\n    {\n      \"type\": \"BODY\",\n      \"text\": \"Hi {{1}}, welcome.\",\n      \"example\": {\n        \"body_text\": [\n          [\n            \"Asha\"\n          ]\n        ]\n      }\n    }\n  ],\n  \"setup\": {\n    \"params\": {\n      \"1\": \"{{name|there}}\"\n    }\n  }\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "if (pm.response.code === 201) pm.collectionVariables.set('templateDraftId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Template Drafts",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/template-drafts?channelId={{embeddedSignupChannelId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "template-drafts"
+              ],
+              "query": [
+                {
+                  "key": "channelId",
+                  "value": "{{embeddedSignupChannelId}}"
+                }
+              ]
+            },
+            "description": "Drafts that were not sent yet, without their content. channelId is optional."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Template Draft",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/template-drafts/{{templateDraftId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "template-drafts",
+                "{{templateDraftId}}"
+              ]
+            },
+            "description": "With content, values and fresh links to stored files."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Save Template Draft",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/template-drafts/{{templateDraftId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "template-drafts",
+                "{{templateDraftId}}"
+              ]
+            },
+            "description": "Only the given fields change. version is the one you loaded and goes up by one; 409 DRAFT_CHANGED when someone saved in between.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": 1,\n  \"name\": \"postman_draft_2\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 or 409', () => pm.expect(pm.response.code).to.be.oneOf([200, 409]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send Template Draft for Review",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/template-drafts/{{templateDraftId}}/submit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "template-drafts",
+                "{{templateDraftId}}",
+                "submit"
+              ]
+            },
+            "description": "CREATES A REAL TEMPLATE ON META. 400 INVALID_TEMPLATE, INVALID_CAROUSEL_TEMPLATE, SETUP_INCOMPLETE or TEMPLATE_REFUSED (Meta's reason); 409 TEMPLATE_EXISTS, DRAFT_CHANGED, DRAFT_SUBMITTING or DRAFT_SUBMITTED; 502 WHATSAPP_UNREACHABLE (nothing sent) or SUBMIT_UNKNOWN (send again: it is looked up first).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": 2\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 or 400 or 409 or 502', () => pm.expect(pm.response.code).to.be.oneOf([200, 400, 409, 502]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Template Draft",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/template-drafts/{{templateDraftId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "template-drafts",
+                "{{templateDraftId}}"
+              ]
+            },
+            "description": "409 DRAFT_SUBMITTED after it was sent."
           },
           "response": [],
           "event": [

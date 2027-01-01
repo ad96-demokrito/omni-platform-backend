@@ -16,6 +16,7 @@ import { platformStaffRouter } from "../../src/modules/platform-governance/platf
 import { systemRouter } from "../../src/modules/system/system.routes";
 import { webchatRouter } from "../../src/modules/webchat/webchat.routes";
 import { webhooksRouter } from "../../src/modules/webhooks/webhooks.routes";
+import { templateDraftsRouter } from "../../src/modules/whatsapp-onboarding/template-drafts.routes";
 import { templatesRouter } from "../../src/modules/whatsapp-onboarding/templates.routes";
 import type { FlowDefinition } from "../../src/modules/flows/flows.types";
 
@@ -160,6 +161,7 @@ export async function startApi(): Promise<TestApi> {
   );
   app.use("/api/campaigns", campaignsRouter);
   app.use("/api/contact-fields", contactFieldsRouter);
+  app.use("/api/template-drafts", templateDraftsRouter);
   app.use("/api/conversations", conversationsRouter);
   app.use("/api/channels", templatesRouter);
   app.use("/api/auth", authRouter);

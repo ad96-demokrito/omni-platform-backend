@@ -1,5 +1,4 @@
 import { isSafeMediaKey } from "../media/media.service";
-import { storageKeyFromSource } from "./meta-upload";
 
 /**
  * Validation for media-card carousel templates (Meta: "Media card carousel templates").
@@ -39,33 +38,6 @@ export function findComponent(components: unknown[], type: string): Json | undef
 /** True when the request contains a CAROUSEL component. */
 export function hasCarousel(components: unknown): boolean {
   return Array.isArray(components) && components.some((c) => isRecord(c) && c.type === "CAROUSEL");
-}
-
-/**
- * Every stored file the request points at (top-level header and carousel card headers): a `mediaStorageKey`, or one of
- * our own file links given as the sample.
- */
-export function collectMediaStorageKeys(components: unknown): unknown[] {
-  if (!Array.isArray(components)) return [];
-  const keys: unknown[] = [];
-  const visit = (list: unknown[]): void => {
-    for (const comp of list) {
-      if (!isRecord(comp)) continue;
-      if (comp.mediaStorageKey !== undefined) keys.push(comp.mediaStorageKey);
-      const handles = isRecord(comp.example) ? comp.example.header_handle : undefined;
-      for (const handle of Array.isArray(handles) ? handles : []) {
-        const key = storageKeyFromSource(handle);
-        if (key) keys.push(key);
-      }
-      if (Array.isArray(comp.cards)) {
-        for (const card of comp.cards) {
-          if (isRecord(card) && Array.isArray(card.components)) visit(card.components);
-        }
-      }
-    }
-  };
-  visit(components);
-  return keys;
 }
 
 /** Returns a human-readable error, or null when a quick reply, URL or phone button is valid. */

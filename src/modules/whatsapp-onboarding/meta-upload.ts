@@ -5,6 +5,8 @@ import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 
 /** Same limit as an uploaded file (media.routes.ts). */
 const MAX_SAMPLE_BYTES = 100 * 1024 * 1024;
+const SESSION_TIMEOUT_MS = 15_000;
+const UPLOAD_TIMEOUT_MS = 90_000;
 
 /** File types Meta accepts as a header sample. */
 const SAMPLE_TYPES: Record<string, { types: string[]; label: string }> = {
@@ -75,6 +77,10 @@ export function isMetaUploadHandle(value: string | undefined): boolean {
   return !!value && !/^https?:\/\//i.test(value) && !value.startsWith("/");
 }
 
+const throwNoAnswer = (cause: unknown): never => {
+  throw Object.assign(new Error("WhatsApp did not accept the sample file in time. Please try again."), { cause });
+};
+
 /** Uploads a header sample to Meta and returns the handle for `example.header_handle`. */
 export async function uploadHeaderSample(params: {
   tenantId: string;
@@ -103,7 +109,8 @@ export async function uploadHeaderSample(params: {
   const sessionRes = await fetch(sessionUrl, {
     method: "POST",
     headers: { Authorization: `Bearer ${params.accessToken}` },
-  });
+    signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
+  }).catch(throwNoAnswer);
   const session: any = await sessionRes.json().catch(() => ({}));
   if (!sessionRes.ok || !session.id) {
     throw new Error(`Meta upload session failed: ${session?.error?.message || sessionRes.status}`);
@@ -113,7 +120,8 @@ export async function uploadHeaderSample(params: {
     method: "POST",
     headers: { Authorization: `OAuth ${params.accessToken}`, file_offset: "0" },
     body: bytes,
-  });
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+  }).catch(throwNoAnswer);
   const uploaded: any = await uploadRes.json().catch(() => ({}));
   if (!uploadRes.ok || !uploaded.h) {
     throw new Error(`Meta file upload failed: ${uploaded?.error?.message || uploadRes.status}`);

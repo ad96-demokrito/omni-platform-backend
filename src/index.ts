@@ -27,6 +27,7 @@ import {
   recordSweepSuccess,
 } from "./modules/campaigns/drip-scheduler-status";
 import { whatsappOnboardingRouter } from "./modules/whatsapp-onboarding/embedded-signup.routes";
+import { templateDraftsRouter } from "./modules/whatsapp-onboarding/template-drafts.routes";
 import { templatesRouter } from "./modules/whatsapp-onboarding/templates.routes";
 import { searchRouter } from "./modules/search/search.routes";
 import { mediaRouter } from "./modules/media/media.routes";
@@ -131,6 +132,7 @@ app.use("/api/channels", channelsRouter);
 app.use("/api/channels", linksRouter); // adds GET /api/channels/:channelId/deep-link
 app.use("/api/contacts", contactsRouter);
 app.use("/api/contact-fields", contactFieldsRouter);
+app.use("/api/template-drafts", templateDraftsRouter);
 app.use("/api/conversations", conversationsRouter);
 app.use("/api/flows", flowsRouter);
 app.use("/api/deals", dealsRouter);

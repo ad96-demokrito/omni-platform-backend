@@ -13,7 +13,7 @@ import { mapButtonValues } from "../channels/template-button-values";
 import { getFieldDefaults } from "../contact-fields/contact-fields.service";
 import { contactVariables } from "../contacts/contact-variables";
 import { signedMediaUrl, tenantOwnsKey } from "../media/media.service";
-import { findMissingValue, keepNeededValues } from "./template-values";
+import { findMissingValue, keepNeededValues, type TemplateContent } from "./template-values";
 import type { WhatsAppTemplate } from "./templates.service";
 
 /**
@@ -90,21 +90,27 @@ interface SetupRow {
 }
 
 /** What is missing in a setup for the template as it is now on Meta, or null. */
-const describeMissing = (setup: TemplateMessage, template: WhatsAppTemplate): string | null => {
+const describeMissing = (setup: TemplateMessage, template: TemplateContent): string | null => {
   const blank = findBlankTemplateValue(undefined, setup.carouselCards);
   return findMissingValue(setup, template) ?? (blank && `needs a value for ${blank}`);
 };
 
-/** Saves the setup of a template; values the template does not ask for are left out. */
+/** Validates a setup against its template; values the template does not ask for are left out. */
+export function checkSetup(tenantId: string, raw: unknown, template: TemplateContent): TemplateMessage {
+  const setup = keepNeededValues(parseSetup(tenantId, raw, template), template);
+  const missing = describeMissing(setup, template);
+  if (missing) throw httpError(400, `The template ${missing}`, { code: "SETUP_INCOMPLETE" });
+  return setup;
+}
+
+/** Saves the setup of a template. */
 export async function saveTemplateSetup(
   key: TemplateKey,
   raw: unknown,
   template: WhatsAppTemplate,
   userId: string | null
 ): Promise<TemplateMessage> {
-  const setup = keepNeededValues(parseSetup(key.tenantId, raw, key), template);
-  const missing = describeMissing(setup, template);
-  if (missing) throw httpError(400, `The template ${missing}`, { code: "SETUP_INCOMPLETE" });
+  const setup = checkSetup(key.tenantId, raw, template);
   await storeTemplateSetup(key, setup, userId);
   return setup;
 }
@@ -179,13 +185,15 @@ export async function withSetups(
   });
 }
 
-/** Removes the setups of every language, as deleting a template does on Meta. */
-export async function deleteTemplateSetups(key: Omit<TemplateKey, "language">): Promise<void> {
-  await query("DELETE FROM template_setups WHERE tenant_id = $1 AND waba_id = $2 AND name = $3", [
-    key.tenantId,
-    key.wabaId,
-    key.name,
-  ]);
+/** Removes the setup of one language, or of every language, as deleting a template does on Meta. */
+export async function deleteTemplateSetups(
+  key: Omit<TemplateKey, "language"> & Partial<Pick<TemplateKey, "language">>
+): Promise<void> {
+  await query(
+    `DELETE FROM template_setups
+     WHERE tenant_id = $1 AND waba_id = $2 AND name = $3 AND ($4::text IS NULL OR language = $4)`,
+    [key.tenantId, key.wabaId, key.name, key.language ?? null]
+  );
 }
 
 /**

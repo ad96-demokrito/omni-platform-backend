@@ -1,4 +1,7 @@
+import { logger } from "../../utils/logger";
 import { isMetaUploadHandle, uploadHeaderSample } from "./meta-upload";
+
+const log = logger.child({ module: "templates" });
 
 export interface TemplateButton {
   type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE" | string;
@@ -74,6 +77,14 @@ const TEMPLATE_HEALTH_FIELDS =
 const TEMPLATE_PAGE_SIZE = 100;
 const TEMPLATE_MAX_PAGES = 20;
 const TEMPLATE_PAGE_TIMEOUT_MS = 15_000;
+const TEMPLATE_CREATE_TIMEOUT_MS = 30_000;
+
+/** Meta did not give a usable answer to a new template, so it may or may not exist there now. */
+export class TemplateOutcomeUnknownError extends Error {
+  constructor(readonly cause?: unknown) {
+    super("WhatsApp did not answer. Check the template list before you try again.");
+  }
+}
 
 /** Meta's own words for a failed request, without the raw body. */
 async function describeMetaError(response: Response): Promise<string> {
@@ -250,6 +261,14 @@ async function buildMetaCard(
   return { components };
 }
 
+interface MetaCreateAnswer {
+  id?: string;
+  status?: string;
+  category?: string;
+  error?: { message?: string; code?: number; error_user_title?: string; error_user_msg?: string };
+}
+
+/** Throws TemplateOutcomeUnknownError when the template may exist although there was no answer. */
 export async function createTemplate(
   tenantId: string,
   wabaId: string,
@@ -258,7 +277,6 @@ export async function createTemplate(
   template: CreateTemplateInput
 ): Promise<{ id: string; status: string; category: string }> {
   const url = `${apiBaseUrl}/${wabaId}/message_templates`;
-  console.log(`[Templates] Submitting message template "${template.name}" to Meta WABA: ${wabaId}...`);
   const uploadCtx: MetaUploadContext = { tenantId, accessToken, apiBaseUrl };
 
   // Normalize components for Meta Cloud API
@@ -302,28 +320,28 @@ export async function createTemplate(
     components: formattedComponents,
   };
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    const errText = await response.text();
-    console.error(`[Templates] Meta template creation returned ${response.status}:`, errText);
-    let errMsg = `Meta API error (${response.status})`;
-    try {
-      const errJson = JSON.parse(errText);
-      const e = errJson?.error;
-      if (e?.message) {
-        const detail = [e.error_user_title, e.error_user_msg].filter(Boolean).join(" — ");
-        errMsg = `Meta: ${e.message}${detail ? ` (${detail})` : ""}`;
-      }
-    } catch {
-      errMsg = `Failed to create template (${response.status}): ${errText}`;
-    }
-    throw new Error(errMsg);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(TEMPLATE_CREATE_TIMEOUT_MS),
+    });
+  } catch (err) {
+    log.warn("no answer from Meta to a new template", { tenantId, wabaId, error: (err as Error).message });
+    throw new TemplateOutcomeUnknownError(err);
   }
-  return response.json() as Promise<{ id: string; status: string; category: string }>;
+  const answer = (await response.json().catch(() => null)) as MetaCreateAnswer | null;
+  if (response.ok && answer?.id) {
+    return { id: answer.id, status: answer.status ?? "PENDING", category: answer.category ?? template.category };
+  }
+  const { message, code, error_user_title: title, error_user_msg: text } = answer?.error ?? {};
+  log.warn("Meta did not accept a new template", { tenantId, wabaId, status: response.status, code });
+  if (response.ok || response.status >= 500) throw new TemplateOutcomeUnknownError();
+  if (!message) throw new Error(`Meta API error (${response.status})`);
+  const detail = [title, text].filter(Boolean).join(" — ");
+  throw new Error(`Meta: ${message}${detail ? ` (${detail})` : ""}`);
 }
 
 /**
