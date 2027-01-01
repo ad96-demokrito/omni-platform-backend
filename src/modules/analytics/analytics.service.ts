@@ -286,6 +286,7 @@ export async function getTrafficHeatmap(tenantId: string): Promise<TrafficHeatma
  * Calculates multi-stage conversion funnel from Lead acquisition to Paid Orders
  */
 export async function getConversionFunnel(tenantId: string): Promise<FunnelStage[]> {
+  // Stages are free text: the board saves "Won", API clients may use the older "closed_won"
   const counts = await queryOne<{
     total_contacts: string;
     conversations_engaged: string;
@@ -297,7 +298,7 @@ export async function getConversionFunnel(tenantId: string): Promise<FunnelStage
        (SELECT COUNT(*)::text FROM contacts WHERE tenant_id = $1) AS total_contacts,
        (SELECT COUNT(*)::text FROM conversations WHERE tenant_id = $1) AS conversations_engaged,
        (SELECT COUNT(*)::text FROM deals WHERE tenant_id = $1) AS deals_created,
-       (SELECT COUNT(*)::text FROM deals WHERE tenant_id = $1 AND stage = 'closed_won') AS deals_won,
+       (SELECT COUNT(*)::text FROM deals WHERE tenant_id = $1 AND lower(stage) IN ('won', 'closed_won')) AS deals_won,
        (SELECT COUNT(*)::text FROM orders WHERE tenant_id = $1 AND payment_status = 'paid') AS orders_paid`,
     [tenantId]
   );

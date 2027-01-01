@@ -140,6 +140,19 @@ describe("what a deal shows", () => {
   });
 });
 
+describe("the analytics funnel", () => {
+  it("counts won deals of this workspace, however the stage is written", async () => {
+    const own = await createWorkspace();
+    const contact = await createContact(own);
+    for (const stage of ["Won", "won", "closed_won", "Lost", "Lead"]) {
+      await api.request("POST", "/api/deals", { auth: own.auth, body: { contactId: contact.id, title: stage, stage } });
+    }
+    const { body } = await api.request("GET", "/api/analytics/conversion-funnel", { auth: own.auth });
+    const count = (stage: string) => body.find((row: { stage: string }) => row.stage === stage)?.count;
+    expect([count("Deals Created"), count("Deals Won")]).toEqual([5, 3]);
+  });
+});
+
 describe("access", () => {
   it.each(["another workspace", "a viewer", "nobody"])("is refused to %s", async (who) => {
     const [auth, status] = { "another workspace": [other.auth, 404], "a viewer": [viewer, 403], nobody: ["", 401] }[who] as [string, number];

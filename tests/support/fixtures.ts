@@ -7,6 +7,7 @@ import { queryOne } from "../../src/db/pool";
 import { errorHandler } from "../../src/middleware/error-handler";
 import { authRouter } from "../../src/modules/auth/auth.routes";
 import { sendCampaignBatch } from "../../src/modules/campaigns/campaign-worker";
+import { analyticsRouter } from "../../src/modules/analytics/analytics.routes";
 import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
 import { contactFieldsRouter } from "../../src/modules/contact-fields/contact-fields.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
@@ -169,6 +170,7 @@ export async function startApi(): Promise<TestApi> {
   app.use("/api/platform/staff", platformStaffRouter);
   app.use("/api/webchat", webchatRouter);
   app.use("/api/deals", dealsRouter);
+  app.use("/api/analytics", analyticsRouter);
   app.use("/api/system", systemRouter);
   app.use("/webhooks", webhooksRouter);
   app.use(errorHandler);
