@@ -2138,6 +2138,51 @@
           ]
         },
         {
+          "name": "Create Broadcast With Button Values",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/campaigns",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "campaigns"
+              ]
+            },
+            "description": "For a template with a website button ending in {{1}} and a Copy Code button. index is the position of the button on the template, from 0. The campaign keeps these values when the values saved with the template change. launch_problem or a 400 when sending tells which value is missing.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"channelId\": \"{{whatsappChannelId}}\",\n  \"name\": \"Postman button values\",\n  \"type\": \"broadcast\",\n  \"audience\": {\n    \"mode\": \"manual\",\n    \"contactIds\": [\n      \"{{contactId}}\"\n    ]\n  },\n  \"definition\": {\n    \"templateName\": \"your_approved_template\",\n    \"templateLanguage\": \"en\",\n    \"templateParams\": {\n      \"1\": \"{{name|there}}\"\n    },\n    \"buttonParams\": [\n      {\n        \"index\": 0,\n        \"subType\": \"url\",\n        \"param\": \"{{city|home}}\"\n      },\n      {\n        \"index\": 1,\n        \"subType\": \"copy_code\",\n        \"param\": \"SAVE20\"\n      }\n    ]\n  }\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "pm.test('Campaign created', () => pm.response.code === 201);",
+                  "if (data.id) pm.collectionVariables.set('campaignId', data.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Send Broadcast Campaign",
           "request": {
             "method": "POST",
@@ -2835,6 +2880,51 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"templateName\": \"postman_carousel_template\",\n  \"templateLanguage\": \"en_US\",\n  \"templateParams\": {},\n  \"carouselCards\": [\n    {\n      \"headerType\": \"IMAGE\",\n      \"mediaStorageKey\": \"{{tenantId}}/templates/card1.jpg\",\n      \"bodyParams\": [\n        \"SAVE10\"\n      ],\n      \"buttons\": [\n        {\n          \"index\": 0,\n          \"subType\": \"quick_reply\",\n          \"text\": \"Buy now\"\n        },\n        {\n          \"index\": 1,\n          \"subType\": \"url\",\n          \"param\": \"101\"\n        }\n      ]\n    },\n    {\n      \"headerType\": \"IMAGE\",\n      \"mediaStorageKey\": \"{{tenantId}}/templates/card2.jpg\",\n      \"bodyParams\": [\n        \"SAVE10\"\n      ],\n      \"buttons\": [\n        {\n          \"index\": 0,\n          \"subType\": \"quick_reply\",\n          \"text\": \"Buy now\"\n        },\n        {\n          \"index\": 1,\n          \"subType\": \"url\",\n          \"param\": \"102\"\n        }\n      ]\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.code === 201);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send Template With Button Values (Inbox)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/template",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "template"
+              ]
+            },
+            "description": "Values are sent as they are: contact fields such as {{city}} are not filled in here. Get them ready to send from \"Template Values for a Conversation\". An empty value answers 422 and names it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"templateName\": \"your_approved_template\",\n  \"templateLanguage\": \"en\",\n  \"templateParams\": {\n    \"1\": \"Priya\"\n  },\n  \"buttonParams\": [\n    {\n      \"index\": 0,\n      \"subType\": \"url\",\n      \"param\": \"42\"\n    },\n    {\n      \"index\": 1,\n      \"subType\": \"copy_code\",\n      \"param\": \"SAVE20\"\n    }\n  ]\n}"
             }
           },
           "response": [],
