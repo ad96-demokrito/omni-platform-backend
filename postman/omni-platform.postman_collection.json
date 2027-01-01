@@ -5,6 +5,7 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
+    { "key": "contactFieldId", "value": "" },
     {
       "key": "baseUrl",
       "value": "http://localhost:4000"
@@ -2817,6 +2818,183 @@
           ]
         },
         {
+          "name": "Save Template Setup",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{embeddedSignupChannelId}}/templates/postman_test_template/en_US/setup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{embeddedSignupChannelId}}",
+                "templates",
+                "postman_test_template",
+                "en_US",
+                "setup"
+              ]
+            },
+            "description": "Where the values of the template come from, kept once per WhatsApp account, template and language (owner/admin). Values can hold {{field}} or {{field|used when empty}}. 400 SETUP_INCOMPLETE when a value is missing, 404 when WhatsApp does not have the template. Change params to the variables of your template.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"params\": {\n    \"1\": \"{{name|there}}\"\n  },\n  \"buttonParams\": [\n    {\n      \"index\": 0,\n      \"subType\": \"url\",\n      \"param\": \"{{city|home}}\"\n    }\n  ]\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 or 400 or 404', () => pm.expect(pm.response.code).to.be.oneOf([200, 400, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Suggest Template Setup (last campaign)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{embeddedSignupChannelId}}/templates/postman_test_template/en_US/setup/suggestion",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{embeddedSignupChannelId}}",
+                "templates",
+                "postman_test_template",
+                "en_US",
+                "setup",
+                "suggestion"
+              ]
+            },
+            "description": "Values of this workspace's last campaign with the template, or null. Saves nothing."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 or 404', () => pm.expect(pm.response.code).to.be.oneOf([200, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Flows Following a Template Setup",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/channels/{{embeddedSignupChannelId}}/templates/postman_test_template/en_US/setup/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "channels",
+                "{{embeddedSignupChannelId}}",
+                "templates",
+                "postman_test_template",
+                "en_US",
+                "setup",
+                "usage"
+              ]
+            },
+            "description": "Published flows that a changed setup reaches at once."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Template Values for a Conversation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations/{{conversationId}}/template-values?name=postman_test_template&language=en_US",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "conversations",
+                "{{conversationId}}",
+                "template-values"
+              ],
+              "query": [
+                {
+                  "key": "name",
+                  "value": "postman_test_template"
+                },
+                {
+                  "key": "language",
+                  "value": "en_US"
+                }
+              ]
+            },
+            "description": "The setup filled in with the contact's values; null when the template has no setup."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Delete Template",
           "request": {
             "method": "DELETE",
@@ -5402,6 +5580,253 @@
       "response": []
     }
   ]
-}
+},
+    {
+      "name": "23. Contact fields for templates (plan 034)",
+      "item": [
+        {
+          "name": "List Contact Fields",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contact-fields",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contact-fields"
+              ]
+            },
+            "description": "Built-in fields, fields found on contacts and created ones. id is null while a field has no label or default."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Contact Field",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contact-fields",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contact-fields"
+              ]
+            },
+            "description": "Owner/admin. 400 DEFAULT_REQUIRED when no contact has the field and defaultValue is missing; 409 FIELD_EXISTS.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"plan_name\",\n  \"label\": \"Plan\",\n  \"defaultValue\": \"Basic\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 or 409', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+                  "if (pm.response.code === 201) pm.collectionVariables.set('contactFieldId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Contact Field",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contact-fields/{{contactFieldId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contact-fields",
+                "{{contactFieldId}}"
+              ]
+            },
+            "description": "label, defaultValue or both; defaultValue null removes the default.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"defaultValue\": \"Standard\"\n}"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Count Contacts With a Value",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contact-fields/coverage?channelId={{whatsappChannelId}}&keys=name,city",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contact-fields",
+                "coverage"
+              ],
+              "query": [
+                {
+                  "key": "channelId",
+                  "value": "{{whatsappChannelId}}"
+                },
+                {
+                  "key": "keys",
+                  "value": "name,city"
+                }
+              ]
+            },
+            "description": "Contacts of the channel that are not opted out, and how many have a value. At most 20 keys."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Where a Contact Field Is Used",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contact-fields/{{contactFieldId}}/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contact-fields",
+                "{{contactFieldId}}",
+                "usage"
+              ]
+            },
+            "description": "Templates whose setup reads the field, and the published flows that follow them."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Contact Field",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/contact-fields/{{contactFieldId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "contact-fields",
+                "{{contactFieldId}}"
+              ]
+            },
+            "description": "Removes label and default; values on contacts stay. 409 FIELD_IN_USE with the templates when a setup reads it."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204 or 409', () => pm.expect(pm.response.code).to.be.oneOf([204, 409]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
   ]
 }

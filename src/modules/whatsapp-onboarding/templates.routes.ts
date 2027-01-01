@@ -2,13 +2,15 @@ import { Router } from "express";
 import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { getChannelWithCredentials } from "../channels/channels.service";
-import { listTemplates, createTemplate, deleteTemplate } from "./templates.service";
+import { listTemplates, createTemplate, deleteTemplate, type WhatsAppTemplate } from "./templates.service";
 import { AuditService } from "../audit/audit.service";
 import { collectMediaStorageKeys, hasCarousel } from "./carousel-template";
 import { validateTemplate } from "./standard-template";
+import { deleteTemplateSetups, flowsFollowing, saveTemplateSetup, suggestSetup, withSetups } from "./template-setup.service";
 import { isSafeMediaKey, tenantOwnsKey } from "../media/media.service";
 import { Logger } from "../../utils/logger";
 import { getGraphApiBaseUrl } from "../../config/meta";
+import { httpError, isUuid } from "../../utils/http-error";
 
 const log = new Logger("templates");
 
@@ -59,13 +61,14 @@ templatesRouter.get(
   asyncHandler(async (req: AuthedRequest, res) => {
     const creds = await loadWhatsAppChannelOrRespond(req, res);
     if (!creds) return;
+    let templates: WhatsAppTemplate[];
     try {
-      const templates = await listTemplates(creds.wabaId, creds.accessToken, creds.apiBaseUrl);
-      res.json(templates);
+      templates = await listTemplates(creds.wabaId, creds.accessToken, creds.apiBaseUrl);
     } catch (err: any) {
       log.error(`Failed to list templates for WABA ${creds.wabaId}:`, err);
-      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to list templates from Meta" });
+      return res.status(400).json({ error: err instanceof Error ? err.message : "Failed to list templates from Meta" });
     }
+    res.json(await withSetups(req.auth!.tenantId, creds.wabaId, templates));
   })
 );
 
@@ -125,6 +128,7 @@ templatesRouter.delete(
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : "Failed to delete template" });
     }
+    await deleteTemplateSetups({ tenantId: req.auth!.tenantId, wabaId: creds.wabaId, name: templateName });
     await AuditService.record({
       tenantId: req.auth!.tenantId,
       userId: req.auth!.userId,
@@ -134,5 +138,71 @@ templatesRouter.delete(
       details: { templateName },
     });
     res.status(204).end();
+  })
+);
+
+/** Loads the template named in the URL from Meta; 404 when the WhatsApp account does not have it. */
+async function loadTemplate(
+  creds: { wabaId: string; accessToken: string; apiBaseUrl: string },
+  { name, language }: Record<string, string>
+): Promise<WhatsAppTemplate> {
+  const templates = await listTemplates(creds.wabaId, creds.accessToken, creds.apiBaseUrl).catch((err: unknown) => {
+    log.warn(`could not read templates of WABA ${creds.wabaId}`, { error: (err as Error).message });
+    throw httpError(502, "Could not check the template with WhatsApp. Please try again in a moment.", { expose: true });
+  });
+  const template = templates.find((t) => t.name === name && t.language === language);
+  if (!template) throw httpError(404, "Template not found");
+  return template;
+}
+
+const SETUP_PATH = "/:channelId/templates/:name/:language/setup";
+
+/** Sets where the values of a template come from, for every later use. */
+templatesRouter.put(
+  SETUP_PATH,
+  requireRole("owner", "admin"),
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const creds = await loadWhatsAppChannelOrRespond(req, res);
+    if (!creds) return;
+    const { tenantId, userId } = req.auth!;
+    const { name, language } = req.params;
+    const template = await loadTemplate(creds, req.params);
+    const key = { tenantId, wabaId: creds.wabaId, name, language };
+    await saveTemplateSetup(key, req.body, template, isUuid(userId) ? userId : null);
+    await AuditService.record({
+      tenantId,
+      userId,
+      action: "whatsapp.template_setup",
+      resourceType: "channel",
+      resourceId: req.params.channelId,
+      details: { templateName: name, language },
+    });
+    const [saved] = await withSetups(tenantId, creds.wabaId, [template]);
+    res.json(saved);
+  })
+);
+
+/** The values of the last campaign that used the template; `suggestion` is null when there is none. */
+templatesRouter.get(
+  `${SETUP_PATH}/suggestion`,
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const creds = await loadWhatsAppChannelOrRespond(req, res);
+    if (!creds) return;
+    const { name, language } = req.params;
+    const template = await loadTemplate(creds, req.params);
+    const { channelId } = req.params;
+    const key = { tenantId: req.auth!.tenantId, wabaId: creds.wabaId, channelId, name, language };
+    res.json({ suggestion: await suggestSetup(key, template) });
+  })
+);
+
+/** Published flows that a changed setup reaches at once. */
+templatesRouter.get(
+  `${SETUP_PATH}/usage`,
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const creds = await loadWhatsAppChannelOrRespond(req, res);
+    if (!creds) return;
+    const { name, language } = req.params;
+    res.json({ flows: await flowsFollowing(req.auth!.tenantId, [{ name, language }]) });
   })
 );

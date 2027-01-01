@@ -8,6 +8,7 @@ import { errorHandler } from "../../src/middleware/error-handler";
 import { authRouter } from "../../src/modules/auth/auth.routes";
 import { sendCampaignBatch } from "../../src/modules/campaigns/campaign-worker";
 import { campaignsRouter } from "../../src/modules/campaigns/campaigns.routes";
+import { contactFieldsRouter } from "../../src/modules/contact-fields/contact-fields.routes";
 import { conversationsRouter } from "../../src/modules/conversations/conversations.routes";
 import { dealsRouter } from "../../src/modules/deals/deals.routes";
 import { platformAuthRouter } from "../../src/modules/platform-auth/platform-auth.routes";
@@ -158,6 +159,7 @@ export async function startApi(): Promise<TestApi> {
     })
   );
   app.use("/api/campaigns", campaignsRouter);
+  app.use("/api/contact-fields", contactFieldsRouter);
   app.use("/api/conversations", conversationsRouter);
   app.use("/api/channels", templatesRouter);
   app.use("/api/auth", authRouter);

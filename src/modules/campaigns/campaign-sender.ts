@@ -20,6 +20,7 @@ import {
 } from "./campaigns.types";
 import { assertMessagesSendable, collectTemplates } from "./campaign-launch-check";
 import { findOrCreateOpenConversation } from "../conversations/conversations.service";
+import { contactVariables } from "../contacts/contact-variables";
 import { isContactOptedOut } from "../contacts/opt-in";
 import { OPTED_OUT_CODE, OPTED_OUT_MESSAGE, sendOutboundMessage } from "../messages/messages.service";
 import { interpolate } from "../../utils/interpolate";
@@ -147,21 +148,6 @@ async function sendBlock(
   return null;
 }
 
-/** Values a campaign text can use: {{name}}, {{phone}}, {{contact.city}}, ... */
-function recipientVariables(recipient: ClaimedRecipient): Record<string, unknown> {
-  const attributes = recipient.attributes ?? {};
-  const name = recipient.name || "";
-  const phone = recipient.external_id || "";
-  const email = attributes.email || "";
-  return {
-    name,
-    phone,
-    email,
-    ...attributes,
-    contact: { name, external_id: phone, phone, email, tags: attributes.tags || [], attributes, ...attributes },
-  };
-}
-
 async function sendFlow(target: SendTarget, conversationId: string, flowId: string): Promise<string | undefined> {
   const { tenantId, recipient } = target;
   const outcome = await runFlowForConversation({
@@ -182,7 +168,7 @@ async function sendTemplate(
   conversationId: string,
   template: TemplateMessage
 ): Promise<string | undefined> {
-  const variables = recipientVariables(target.recipient);
+  const variables = contactVariables(target.recipient);
   const templateParams: Record<string, string> = {};
   for (const [key, value] of Object.entries(template.params ?? {})) {
     templateParams[key] = interpolate(value, variables);
@@ -232,7 +218,7 @@ async function sendCurrentMessage(target: SendTarget): Promise<string | undefine
     const step = (recipient.definition as DripDefinition).steps[recipient.current_step];
     template = step.template;
     if (!template) {
-      text = interpolate(step.text ?? "", recipientVariables(recipient));
+      text = interpolate(step.text ?? "", contactVariables(recipient));
       // Meta rejects an empty text.body; fail with a reason an operator can act on instead.
       if (!text.trim()) throw new Error(`Drip step ${recipient.current_step + 1} has no message text`);
     }
@@ -253,7 +239,7 @@ async function sendCurrentMessage(target: SendTarget): Promise<string | undefine
         params: definition.templateParams,
       });
     }
-    text = interpolate(definition.text || "", recipientVariables(recipient));
+    text = interpolate(definition.text || "", contactVariables(recipient));
   }
 
   const message = await sendOutboundMessage({ tenantId, conversationId: conversation.id, purpose: "automated", text });

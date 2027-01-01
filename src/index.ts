@@ -11,6 +11,7 @@ import { errorHandler } from "./middleware/error-handler";
 import { authRouter } from "./modules/auth/auth.routes";
 import { channelsRouter } from "./modules/channels/channels.routes";
 import { contactsRouter } from "./modules/contacts/contacts.routes";
+import { contactFieldsRouter } from "./modules/contact-fields/contact-fields.routes";
 import { conversationsRouter } from "./modules/conversations/conversations.routes";
 import { webhooksRouter } from "./modules/webhooks/webhooks.routes";
 import { metaCallbacksRouter } from "./modules/webhooks/meta-callbacks.routes";
@@ -129,6 +130,7 @@ app.use("/api/channels", healthRouter); // GET /api/channels/health, /api/channe
 app.use("/api/channels", channelsRouter);
 app.use("/api/channels", linksRouter); // adds GET /api/channels/:channelId/deep-link
 app.use("/api/contacts", contactsRouter);
+app.use("/api/contact-fields", contactFieldsRouter);
 app.use("/api/conversations", conversationsRouter);
 app.use("/api/flows", flowsRouter);
 app.use("/api/deals", dealsRouter);

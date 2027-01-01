@@ -1,17 +1,16 @@
 import { getGraphApiBaseUrl } from "../../config/meta";
 import { logger } from "../../utils/logger";
 import type { Channel } from "../channels/channels.service";
-import { describeButtonValue } from "../channels/template-button-values";
 import { findFirstMessages } from "../flows/flow-first-messages";
 import type { FlowDefinition } from "../flows/flows.types";
-import { listAllTemplates, TemplateComponent, WhatsAppTemplate } from "../whatsapp-onboarding/templates.service";
+import { findMissingValue } from "../whatsapp-onboarding/template-values";
+import { listAllTemplates } from "../whatsapp-onboarding/templates.service";
 import type { Campaign } from "./campaigns.service";
 import type { BroadcastDefinition, DripDefinition, TemplateMessage } from "./campaigns.types";
 
 const log = logger.child({ module: "campaign-launch-check" });
 
 const DEFAULT_LANGUAGE = "en";
-const isBlank = (value: string | undefined): boolean => !value?.trim();
 
 interface UsedTemplate {
   /** Where it is used, for the error message: "Step 2", "The flow", "This campaign". */
@@ -71,35 +70,6 @@ export function collectTemplates(
       },
     ],
   };
-}
-
-const variablesIn = (text: string | undefined): string[] =>
-  [...(text ?? "").matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((match) => match[1]);
-
-const component = (template: WhatsAppTemplate, type: TemplateComponent["type"]) =>
-  template.components?.find((c) => c.type === type);
-
-/** What the message lacks compared with the approved template, or null. */
-function findMissingValue(message: TemplateMessage, template: WhatsAppTemplate): string | null {
-  const missing = variablesIn(component(template, "BODY")?.text).find((key) => isBlank(message.params?.[key]));
-  if (missing) return `needs a value for {{${missing}}}`;
-
-  const header = component(template, "HEADER");
-  const headerIsMedia = header?.format !== undefined && header.format !== "TEXT";
-  const headerIsEmpty = isBlank(message.headerValue) && isBlank(message.mediaStorageKey);
-  if (headerIsMedia && headerIsEmpty) return `needs a header ${header.format!.toLowerCase()}`;
-  if (!headerIsMedia && variablesIn(header?.text).length > 0 && headerIsEmpty) return "needs a header text";
-
-  for (const [index, button] of (component(template, "BUTTONS")?.buttons ?? []).entries()) {
-    const subType = button.type === "COPY_CODE" ? "copy_code" : "url";
-    if (subType === "url" && !(button.type === "URL" && button.url?.includes("{{"))) continue;
-    const given = message.buttonParams?.find((value) => value.index === index && value.subType === subType);
-    if (isBlank(given?.param)) return `needs a value for ${describeButtonValue({ index, subType })}`;
-  }
-
-  const cards = component(template, "CAROUSEL")?.cards?.length ?? 0;
-  if (cards > 0 && message.carouselCards?.length !== cards) return `needs content for its ${cards} cards`;
-  return null;
 }
 
 /**

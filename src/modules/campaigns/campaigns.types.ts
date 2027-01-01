@@ -60,8 +60,8 @@ const HEADER_TYPES = ["TEXT", "IMAGE", "DOCUMENT", "VIDEO"] as const;
 const isText = (value: unknown, maxLength: number): value is string =>
   typeof value === "string" && value.length <= maxLength;
 
-/** Validates the template of a drip step. Whether Meta approved it is checked at launch. */
-function normalizeStepTemplate(raw: unknown): TemplateMessage | { error: string } {
+/** Validates a template and its values, without carousel cards. Whether Meta approved it is checked at launch. */
+export function normalizeTemplateMessage(raw: unknown): TemplateMessage | { error: string } {
   if (typeof raw !== "object" || raw === null) return { error: "has an invalid template" };
   const { name, language, params, headerType, headerValue, mediaStorageKey, filename, buttonParams } =
     raw as Record<string, unknown>;
@@ -145,7 +145,7 @@ export function normalizeDripSteps(rawSteps: unknown): { steps: DripStep[] } | {
     }
 
     if (rawTemplate !== undefined) {
-      const template = normalizeStepTemplate(rawTemplate);
+      const template = normalizeTemplateMessage(rawTemplate);
       if ("error" in template) return { error: `Drip step ${stepNumber} ${template.error}` };
       steps.push({ delayHours: delay, template });
     } else {

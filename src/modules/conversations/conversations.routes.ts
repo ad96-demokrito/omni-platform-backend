@@ -3,6 +3,7 @@ import multer from "multer";
 import { AuthedRequest, requireAuth, requireRole } from "../../middleware/auth";
 import { asyncHandler } from "../../middleware/async-handler";
 import { httpError, isUuid } from "../../utils/http-error";
+import { getValuesForConversation } from "../whatsapp-onboarding/template-setup.service";
 import { assertFeature } from "../billing/plan-limits.service";
 import {
   CONVERSATION_STATUSES,
@@ -110,6 +111,17 @@ conversationsRouter.get(
     });
     if (!conv) return res.status(404).json({ error: "Conversation not found" });
     res.json(conv);
+  })
+);
+
+/** A template's values from its setup, filled in for this contact; `values` is null when it has no setup. */
+conversationsRouter.get(
+  "/:id/template-values",
+  asyncHandler(async (req: AuthedRequest, res) => {
+    const name = queryString(req.query.name);
+    const language = queryString(req.query.language);
+    if (!name || !language) throw httpError(400, "name and language are required");
+    res.json({ values: await getValuesForConversation(req.auth!.tenantId, conversationIdOf(req), { name, language }) });
   })
 );
 
